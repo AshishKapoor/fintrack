@@ -57,6 +57,7 @@ import type {
   PaginatedSavedReportList,
   PaginatedSavingsGoalList,
   PaginatedScheduledTransactionList,
+  PaginatedSubcategoryList,
   PaginatedSyncConnectionAccountList,
   PaginatedSyncConnectionList,
   PaginatedTagList,
@@ -78,6 +79,7 @@ import type {
   PatchedSavedReport,
   PatchedSavingsGoal,
   PatchedScheduledTransaction,
+  PatchedSubcategory,
   PatchedSyncConnection,
   PatchedTag,
   PatchedTransactionRule,
@@ -86,6 +88,7 @@ import type {
   SavedReport,
   SavingsGoal,
   ScheduledTransaction,
+  Subcategory,
   SuggestedCategory,
   SyncConnection,
   SyncConnectionAccount,
@@ -98,6 +101,7 @@ import type {
   V1FinanceBackupsListParams,
   V1FinanceBudgetFilesListParams,
   V1FinanceBudgetMonthsListParams,
+  V1FinanceCategoriesDestroyParams,
   V1FinanceCategoriesListParams,
   V1FinanceCategoryGroupsListParams,
   V1FinanceEnvelopeAssignmentsListParams,
@@ -110,6 +114,8 @@ import type {
   V1FinanceRulesListParams,
   V1FinanceSavingsGoalsListParams,
   V1FinanceScheduledTransactionsListParams,
+  V1FinanceSubcategoriesDestroyParams,
+  V1FinanceSubcategoriesListParams,
   V1FinanceSyncConnectionAccountsListParams,
   V1FinanceSyncConnectionsInstitutionsListParams,
   V1FinanceSyncConnectionsListParams,
@@ -2085,42 +2091,50 @@ export const useV1FinanceCategoriesPartialUpdate = <TError = unknown>(
   }
 }
 /**
- * Base class for the finance viewsets.
+ * Delete a category without ever deleting ledger history.
 
-Enforces authentication and, on unsafe methods, that the target budget
-file admits writes for this user (viewers are read-only). Every subclass
-remains responsible for scoping its own get_queryset() through
-tenancy.budget_file_q - see ARCHITECTURE.md.
+A posting's category FK is CASCADE at the database level, so a bare
+delete of a used category would take the postings with it - and the
+zero-sum trigger would then abort the commit with an opaque error.
+Instead: refuse (409, with the count) unless the caller names a
+same-kind category to move the postings to. Archiving
+(`is_archived`) remains the way to retire a category while keeping
+its history exactly as it is.
  */
 export const v1FinanceCategoriesDestroy = (
     id: string,
+    params?: V1FinanceCategoriesDestroyParams,
  ) => {
     return httpPFTClient<void>(
-    {url: `/api/v1/finance/categories/${id}/`, method: 'DELETE'
+    {url: `/api/v1/finance/categories/${id}/`, method: 'DELETE',
+        params
     },
     );
   }
 
 
 
-export const getV1FinanceCategoriesDestroyMutationFetcher = (id: string, ) => {
+export const getV1FinanceCategoriesDestroyMutationFetcher = (id: string,
+    params?: V1FinanceCategoriesDestroyParams, ) => {
   return (_: Key, __: { arg: Arguments }) => {
-    return v1FinanceCategoriesDestroy(id);
+    return v1FinanceCategoriesDestroy(id, params);
   }
 }
-export const getV1FinanceCategoriesDestroyMutationKey = (id: string,) => [`/api/v1/finance/categories/${id}/`] as const;
+export const getV1FinanceCategoriesDestroyMutationKey = (id: string,
+    params?: V1FinanceCategoriesDestroyParams,) => [`/api/v1/finance/categories/${id}/`, ...(params ? [params]: [])] as const;
 
 export type V1FinanceCategoriesDestroyMutationResult = NonNullable<Awaited<ReturnType<typeof v1FinanceCategoriesDestroy>>>
 export type V1FinanceCategoriesDestroyMutationError = unknown
 
 export const useV1FinanceCategoriesDestroy = <TError = unknown>(
-  id: string, options?: { swr?:SWRMutationConfiguration<Awaited<ReturnType<typeof v1FinanceCategoriesDestroy>>, TError, Key, Arguments, Awaited<ReturnType<typeof v1FinanceCategoriesDestroy>>> & { swrKey?: string }, }
+  id: string,
+    params?: V1FinanceCategoriesDestroyParams, options?: { swr?:SWRMutationConfiguration<Awaited<ReturnType<typeof v1FinanceCategoriesDestroy>>, TError, Key, Arguments, Awaited<ReturnType<typeof v1FinanceCategoriesDestroy>>> & { swrKey?: string }, }
 ) => {
 
   const {swr: swrOptions} = options ?? {}
 
-  const swrKey = swrOptions?.swrKey ?? getV1FinanceCategoriesDestroyMutationKey(id);
-  const swrFn = getV1FinanceCategoriesDestroyMutationFetcher(id);
+  const swrKey = swrOptions?.swrKey ?? getV1FinanceCategoriesDestroyMutationKey(id,params);
+  const swrFn = getV1FinanceCategoriesDestroyMutationFetcher(id,params);
 
   const query = useSWRMutation(swrKey, swrFn, swrOptions)
 
@@ -5117,6 +5131,259 @@ export const useV1FinanceScheduledTransactionsRunDueCreate = <TError = unknown>(
   }
 }
 /**
+ * Subcategories - see the Subcategory model for why these are a separate
+two-level table rather than a parent pointer on Category.
+ */
+export const v1FinanceSubcategoriesList = (
+    params?: V1FinanceSubcategoriesListParams,
+ ) => {
+    return httpPFTClient<PaginatedSubcategoryList>(
+    {url: `/api/v1/finance/subcategories/`, method: 'GET',
+        params
+    },
+    );
+  }
+
+
+
+export const getV1FinanceSubcategoriesListKey = (params?: V1FinanceSubcategoriesListParams,) => [`/api/v1/finance/subcategories/`, ...(params ? [params]: [])] as const;
+
+export type V1FinanceSubcategoriesListQueryResult = NonNullable<Awaited<ReturnType<typeof v1FinanceSubcategoriesList>>>
+export type V1FinanceSubcategoriesListQueryError = unknown
+
+export const useV1FinanceSubcategoriesList = <TError = unknown>(
+  params?: V1FinanceSubcategoriesListParams, options?: { swr?:SWRConfiguration<Awaited<ReturnType<typeof v1FinanceSubcategoriesList>>, TError> & { swrKey?: Key, enabled?: boolean },  }
+) => {
+  const {swr: swrOptions} = options ?? {}
+
+  const isEnabled = swrOptions?.enabled !== false
+  const swrKey = swrOptions?.swrKey ?? (() => isEnabled ? getV1FinanceSubcategoriesListKey(params) : null);
+  const swrFn = () => v1FinanceSubcategoriesList(params)
+
+  const query = useSwr<Awaited<ReturnType<typeof swrFn>>, TError>(swrKey, swrFn, swrOptions)
+
+  return {
+    swrKey,
+    ...query
+  }
+}
+/**
+ * Subcategories - see the Subcategory model for why these are a separate
+two-level table rather than a parent pointer on Category.
+ */
+export const v1FinanceSubcategoriesCreate = (
+    subcategory: NonReadonly<Subcategory>,
+ ) => {
+    return httpPFTClient<Subcategory>(
+    {url: `/api/v1/finance/subcategories/`, method: 'POST',
+      headers: {'Content-Type': 'application/json', },
+      data: subcategory
+    },
+    );
+  }
+
+
+
+export const getV1FinanceSubcategoriesCreateMutationFetcher = ( ) => {
+  return (_: Key, { arg }: { arg: NonReadonly<Subcategory> }) => {
+    return v1FinanceSubcategoriesCreate(arg);
+  }
+}
+export const getV1FinanceSubcategoriesCreateMutationKey = () => [`/api/v1/finance/subcategories/`] as const;
+
+export type V1FinanceSubcategoriesCreateMutationResult = NonNullable<Awaited<ReturnType<typeof v1FinanceSubcategoriesCreate>>>
+export type V1FinanceSubcategoriesCreateMutationError = unknown
+
+export const useV1FinanceSubcategoriesCreate = <TError = unknown>(
+   options?: { swr?:SWRMutationConfiguration<Awaited<ReturnType<typeof v1FinanceSubcategoriesCreate>>, TError, Key, NonReadonly<Subcategory>, Awaited<ReturnType<typeof v1FinanceSubcategoriesCreate>>> & { swrKey?: string }, }
+) => {
+
+  const {swr: swrOptions} = options ?? {}
+
+  const swrKey = swrOptions?.swrKey ?? getV1FinanceSubcategoriesCreateMutationKey();
+  const swrFn = getV1FinanceSubcategoriesCreateMutationFetcher();
+
+  const query = useSWRMutation(swrKey, swrFn, swrOptions)
+
+  return {
+    swrKey,
+    ...query
+  }
+}
+/**
+ * Subcategories - see the Subcategory model for why these are a separate
+two-level table rather than a parent pointer on Category.
+ */
+export const v1FinanceSubcategoriesRetrieve = (
+    id: string,
+ ) => {
+    return httpPFTClient<Subcategory>(
+    {url: `/api/v1/finance/subcategories/${id}/`, method: 'GET'
+    },
+    );
+  }
+
+
+
+export const getV1FinanceSubcategoriesRetrieveKey = (id: string,) => [`/api/v1/finance/subcategories/${id}/`] as const;
+
+export type V1FinanceSubcategoriesRetrieveQueryResult = NonNullable<Awaited<ReturnType<typeof v1FinanceSubcategoriesRetrieve>>>
+export type V1FinanceSubcategoriesRetrieveQueryError = unknown
+
+export const useV1FinanceSubcategoriesRetrieve = <TError = unknown>(
+  id: string, options?: { swr?:SWRConfiguration<Awaited<ReturnType<typeof v1FinanceSubcategoriesRetrieve>>, TError> & { swrKey?: Key, enabled?: boolean },  }
+) => {
+  const {swr: swrOptions} = options ?? {}
+
+  const isEnabled = swrOptions?.enabled !== false && !!(id)
+  const swrKey = swrOptions?.swrKey ?? (() => isEnabled ? getV1FinanceSubcategoriesRetrieveKey(id) : null);
+  const swrFn = () => v1FinanceSubcategoriesRetrieve(id)
+
+  const query = useSwr<Awaited<ReturnType<typeof swrFn>>, TError>(swrKey, swrFn, swrOptions)
+
+  return {
+    swrKey,
+    ...query
+  }
+}
+/**
+ * Subcategories - see the Subcategory model for why these are a separate
+two-level table rather than a parent pointer on Category.
+ */
+export const v1FinanceSubcategoriesUpdate = (
+    id: string,
+    subcategory: NonReadonly<Subcategory>,
+ ) => {
+    return httpPFTClient<Subcategory>(
+    {url: `/api/v1/finance/subcategories/${id}/`, method: 'PUT',
+      headers: {'Content-Type': 'application/json', },
+      data: subcategory
+    },
+    );
+  }
+
+
+
+export const getV1FinanceSubcategoriesUpdateMutationFetcher = (id: string, ) => {
+  return (_: Key, { arg }: { arg: NonReadonly<Subcategory> }) => {
+    return v1FinanceSubcategoriesUpdate(id, arg);
+  }
+}
+export const getV1FinanceSubcategoriesUpdateMutationKey = (id: string,) => [`/api/v1/finance/subcategories/${id}/`] as const;
+
+export type V1FinanceSubcategoriesUpdateMutationResult = NonNullable<Awaited<ReturnType<typeof v1FinanceSubcategoriesUpdate>>>
+export type V1FinanceSubcategoriesUpdateMutationError = unknown
+
+export const useV1FinanceSubcategoriesUpdate = <TError = unknown>(
+  id: string, options?: { swr?:SWRMutationConfiguration<Awaited<ReturnType<typeof v1FinanceSubcategoriesUpdate>>, TError, Key, NonReadonly<Subcategory>, Awaited<ReturnType<typeof v1FinanceSubcategoriesUpdate>>> & { swrKey?: string }, }
+) => {
+
+  const {swr: swrOptions} = options ?? {}
+
+  const swrKey = swrOptions?.swrKey ?? getV1FinanceSubcategoriesUpdateMutationKey(id);
+  const swrFn = getV1FinanceSubcategoriesUpdateMutationFetcher(id);
+
+  const query = useSWRMutation(swrKey, swrFn, swrOptions)
+
+  return {
+    swrKey,
+    ...query
+  }
+}
+/**
+ * Subcategories - see the Subcategory model for why these are a separate
+two-level table rather than a parent pointer on Category.
+ */
+export const v1FinanceSubcategoriesPartialUpdate = (
+    id: string,
+    patchedSubcategory: NonReadonly<PatchedSubcategory>,
+ ) => {
+    return httpPFTClient<Subcategory>(
+    {url: `/api/v1/finance/subcategories/${id}/`, method: 'PATCH',
+      headers: {'Content-Type': 'application/json', },
+      data: patchedSubcategory
+    },
+    );
+  }
+
+
+
+export const getV1FinanceSubcategoriesPartialUpdateMutationFetcher = (id: string, ) => {
+  return (_: Key, { arg }: { arg: NonReadonly<PatchedSubcategory> }) => {
+    return v1FinanceSubcategoriesPartialUpdate(id, arg);
+  }
+}
+export const getV1FinanceSubcategoriesPartialUpdateMutationKey = (id: string,) => [`/api/v1/finance/subcategories/${id}/`] as const;
+
+export type V1FinanceSubcategoriesPartialUpdateMutationResult = NonNullable<Awaited<ReturnType<typeof v1FinanceSubcategoriesPartialUpdate>>>
+export type V1FinanceSubcategoriesPartialUpdateMutationError = unknown
+
+export const useV1FinanceSubcategoriesPartialUpdate = <TError = unknown>(
+  id: string, options?: { swr?:SWRMutationConfiguration<Awaited<ReturnType<typeof v1FinanceSubcategoriesPartialUpdate>>, TError, Key, NonReadonly<PatchedSubcategory>, Awaited<ReturnType<typeof v1FinanceSubcategoriesPartialUpdate>>> & { swrKey?: string }, }
+) => {
+
+  const {swr: swrOptions} = options ?? {}
+
+  const swrKey = swrOptions?.swrKey ?? getV1FinanceSubcategoriesPartialUpdateMutationKey(id);
+  const swrFn = getV1FinanceSubcategoriesPartialUpdateMutationFetcher(id);
+
+  const query = useSWRMutation(swrKey, swrFn, swrOptions)
+
+  return {
+    swrKey,
+    ...query
+  }
+}
+/**
+ * Delete safely: an unused subcategory goes immediately; a used one
+needs either `reassign_to` (a sibling under the same parent) or
+`detach=true` (keep the postings in the parent category only).
+Without one of those the answer is 409 with the transaction count -
+never a silent change to anybody's history.
+ */
+export const v1FinanceSubcategoriesDestroy = (
+    id: string,
+    params?: V1FinanceSubcategoriesDestroyParams,
+ ) => {
+    return httpPFTClient<void>(
+    {url: `/api/v1/finance/subcategories/${id}/`, method: 'DELETE',
+        params
+    },
+    );
+  }
+
+
+
+export const getV1FinanceSubcategoriesDestroyMutationFetcher = (id: string,
+    params?: V1FinanceSubcategoriesDestroyParams, ) => {
+  return (_: Key, __: { arg: Arguments }) => {
+    return v1FinanceSubcategoriesDestroy(id, params);
+  }
+}
+export const getV1FinanceSubcategoriesDestroyMutationKey = (id: string,
+    params?: V1FinanceSubcategoriesDestroyParams,) => [`/api/v1/finance/subcategories/${id}/`, ...(params ? [params]: [])] as const;
+
+export type V1FinanceSubcategoriesDestroyMutationResult = NonNullable<Awaited<ReturnType<typeof v1FinanceSubcategoriesDestroy>>>
+export type V1FinanceSubcategoriesDestroyMutationError = unknown
+
+export const useV1FinanceSubcategoriesDestroy = <TError = unknown>(
+  id: string,
+    params?: V1FinanceSubcategoriesDestroyParams, options?: { swr?:SWRMutationConfiguration<Awaited<ReturnType<typeof v1FinanceSubcategoriesDestroy>>, TError, Key, Arguments, Awaited<ReturnType<typeof v1FinanceSubcategoriesDestroy>>> & { swrKey?: string }, }
+) => {
+
+  const {swr: swrOptions} = options ?? {}
+
+  const swrKey = swrOptions?.swrKey ?? getV1FinanceSubcategoriesDestroyMutationKey(id,params);
+  const swrFn = getV1FinanceSubcategoriesDestroyMutationFetcher(id,params);
+
+  const query = useSWRMutation(swrKey, swrFn, swrOptions)
+
+  return {
+    swrKey,
+    ...query
+  }
+}
+/**
  * Base class for the finance viewsets.
 
 Enforces authentication and, on unsafe methods, that the target budget
@@ -5898,12 +6165,13 @@ export const useV1FinanceSyncConnectionsProvidersList = <TError = unknown>(
   }
 }
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-Enforces authentication and, on unsafe methods, that the target budget
-file admits writes for this user (viewers are read-only). Every subclass
-remains responsible for scoping its own get_queryset() through
-tenancy.budget_file_q - see ARCHITECTURE.md.
+A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+single posting: a split transaction tagged for a trip keeps its full
+per-category breakdown, and the tag reports count each transaction once.
+Deleting a tag removes only the label - no posting or amount changes - so
+unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsList = (
     params?: V1FinanceTagsListParams,
@@ -5939,12 +6207,13 @@ export const useV1FinanceTagsList = <TError = unknown>(
   }
 }
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-Enforces authentication and, on unsafe methods, that the target budget
-file admits writes for this user (viewers are read-only). Every subclass
-remains responsible for scoping its own get_queryset() through
-tenancy.budget_file_q - see ARCHITECTURE.md.
+A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+single posting: a split transaction tagged for a trip keeps its full
+per-category breakdown, and the tag reports count each transaction once.
+Deleting a tag removes only the label - no posting or amount changes - so
+unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsCreate = (
     tag: NonReadonly<Tag>,
@@ -5986,12 +6255,13 @@ export const useV1FinanceTagsCreate = <TError = unknown>(
   }
 }
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-Enforces authentication and, on unsafe methods, that the target budget
-file admits writes for this user (viewers are read-only). Every subclass
-remains responsible for scoping its own get_queryset() through
-tenancy.budget_file_q - see ARCHITECTURE.md.
+A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+single posting: a split transaction tagged for a trip keeps its full
+per-category breakdown, and the tag reports count each transaction once.
+Deleting a tag removes only the label - no posting or amount changes - so
+unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsRetrieve = (
     id: string,
@@ -6026,12 +6296,13 @@ export const useV1FinanceTagsRetrieve = <TError = unknown>(
   }
 }
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-Enforces authentication and, on unsafe methods, that the target budget
-file admits writes for this user (viewers are read-only). Every subclass
-remains responsible for scoping its own get_queryset() through
-tenancy.budget_file_q - see ARCHITECTURE.md.
+A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+single posting: a split transaction tagged for a trip keeps its full
+per-category breakdown, and the tag reports count each transaction once.
+Deleting a tag removes only the label - no posting or amount changes - so
+unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsUpdate = (
     id: string,
@@ -6074,12 +6345,13 @@ export const useV1FinanceTagsUpdate = <TError = unknown>(
   }
 }
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-Enforces authentication and, on unsafe methods, that the target budget
-file admits writes for this user (viewers are read-only). Every subclass
-remains responsible for scoping its own get_queryset() through
-tenancy.budget_file_q - see ARCHITECTURE.md.
+A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+single posting: a split transaction tagged for a trip keeps its full
+per-category breakdown, and the tag reports count each transaction once.
+Deleting a tag removes only the label - no posting or amount changes - so
+unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsPartialUpdate = (
     id: string,
@@ -6122,12 +6394,13 @@ export const useV1FinanceTagsPartialUpdate = <TError = unknown>(
   }
 }
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-Enforces authentication and, on unsafe methods, that the target budget
-file admits writes for this user (viewers are read-only). Every subclass
-remains responsible for scoping its own get_queryset() through
-tenancy.budget_file_q - see ARCHITECTURE.md.
+A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+single posting: a split transaction tagged for a trip keeps its full
+per-category breakdown, and the tag reports count each transaction once.
+Deleting a tag removes only the label - no posting or amount changes - so
+unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsDestroy = (
     id: string,

@@ -6,6 +6,7 @@ from django.contrib.auth.base_user import BaseUserManager
 from django.contrib.auth.models import AbstractUser
 from django.db import models
 from django.db.models import Q, Sum
+from django.db.models.functions import Lower
 
 
 class CustomUserManager(BaseUserManager):
@@ -395,6 +396,64 @@ class Category(models.Model):
         return self.name
 
 
+class Subcategory(models.Model):
+    """An optional refinement of a Category: "Food & Dining" / "Groceries".
+
+    Deliberately a separate model rather than a self-referencing `parent` on
+    Category. A posting still points at its parent Category, and the
+    subcategory is an *additional* optional pointer on that same posting
+    (`LedgerPosting.subcategory`). Everything that already aggregates by
+    `posting.category` - envelopes, budget alerts, rules, cash flow, the
+    Sankey, spending trends - keeps meaning exactly what it meant before;
+    nothing has to learn to roll children up into parents. It also makes a
+    cycle impossible by construction: the hierarchy is exactly two levels.
+
+    Not to be confused with CategoryGroup, which groups categories for the
+    budget screen and is unrelated to this.
+
+    `budget_file` is denormalised from `category` (see save()) so tenancy
+    scoping goes through the same `budget_file_q` every other model uses.
+    """
+
+    budget_file = models.ForeignKey(
+        BudgetFile, on_delete=models.CASCADE, related_name="subcategories"
+    )
+    category = models.ForeignKey(
+        Category, on_delete=models.CASCADE, related_name="subcategories"
+    )
+    name = models.CharField(max_length=120)
+    is_archived = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "name", "id"]
+        constraints = [
+            # Case-insensitive: "Coffee" and "coffee" under one parent is a
+            # typo, not two subcategories.
+            models.UniqueConstraint(
+                Lower("name"),
+                "category",
+                name="unique_subcategory_name_per_category",
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["budget_file", "category"],
+                name="pft_subcat_file_cat_idx",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.category_id is not None:
+            self.budget_file_id = self.category.budget_file_id
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.category.name} / {self.name}"
+
+
 class Payee(models.Model):
     budget_file = models.ForeignKey(
         BudgetFile, on_delete=models.CASCADE, related_name="payees"
@@ -505,6 +564,19 @@ class LedgerPosting(models.Model):
         on_delete=models.CASCADE,
         related_name="ledger_postings",
     )
+    # Optional refinement of `category` - only ever set on a category leg, and
+    # always a child of that leg's category (check constraint below for the
+    # first rule; migration 0022's trigger for the second, since a check
+    # constraint cannot look at another table). PROTECT rather than CASCADE:
+    # deleting a subcategory must never silently delete ledger postings - the
+    # API reassigns or detaches them first (SubcategoryViewSet.destroy).
+    subcategory = models.ForeignKey(
+        "Subcategory",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="ledger_postings",
+    )
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     memo = models.CharField(max_length=255, blank=True)
     sort_order = models.PositiveIntegerField(default=0)
@@ -518,7 +590,11 @@ class LedgerPosting(models.Model):
                     (Q(account__isnull=False) & Q(category__isnull=True))
                     | (Q(account__isnull=True) & Q(category__isnull=False))
                 ),
-            )
+            ),
+            models.CheckConstraint(
+                name="ledger_posting_subcategory_needs_category",
+                condition=Q(subcategory__isnull=True) | Q(category__isnull=False),
+            ),
         ]
 
     def __str__(self):
@@ -718,6 +794,9 @@ class SavedReport(models.Model):
     TYPE_CASH_FLOW_SANKEY = "cash_flow_sankey"
     TYPE_SUBSCRIPTIONS = "subscriptions"
     TYPE_DEBT_PAYOFF = "debt_payoff"
+    TYPE_CATEGORY_BREAKDOWN = "category_breakdown"
+    TYPE_TAG_SPENDING = "tag_spending"
+    TYPE_ACCOUNT_SUMMARY = "account_summary"
 
     TYPE_CHOICES = (
         (TYPE_NET_WORTH, "Net Worth"),
@@ -728,6 +807,9 @@ class SavedReport(models.Model):
         (TYPE_CASH_FLOW_SANKEY, "Cash Flow Sankey"),
         (TYPE_SUBSCRIPTIONS, "Subscriptions"),
         (TYPE_DEBT_PAYOFF, "Debt Payoff"),
+        (TYPE_CATEGORY_BREAKDOWN, "Category Breakdown"),
+        (TYPE_TAG_SPENDING, "Tag Spending"),
+        (TYPE_ACCOUNT_SUMMARY, "Account Summary"),
     )
 
     budget_file = models.ForeignKey(

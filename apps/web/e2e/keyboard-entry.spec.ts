@@ -53,7 +53,12 @@ test('inline quick-add, split transactions, and the payee combobox', async ({ pa
     await page.getByRole('combobox', { name: 'Payee' }).first().click()
     await page.getByPlaceholder('Search or add a payee…').fill('Corner Cafe')
     await page.getByText('Add "Corner Cafe" as a new payee').click()
-    await page.getByRole('combobox', { name: 'Category' }).first().click()
+    // The payee is created in the background; once it is selected the row
+    // re-lays out, so wait for that before opening the next picker.
+    await expect(page.getByRole('combobox', { name: 'Payee' }).first()).toHaveText('Corner Cafe')
+    // `exact`: the register's "Filter by category" control sits above the
+    // inline row and would otherwise match first.
+    await page.getByRole('combobox', { name: 'Category', exact: true }).first().click()
     await page.getByRole('option').first().click()
     await page.keyboard.press('Enter')
 
@@ -75,8 +80,10 @@ test('inline quick-add, split transactions, and the payee combobox', async ({ pa
     // the aria-label on SplitPostingsEditor's SelectTrigger), so a newly
     // added row - appended at the end - is the last match, not the first.
     // The dialog's number inputs, in DOM order, are: its own #amount, then
-    // one per split row.
-    const nextCategoryField = () => dialog.getByRole('combobox', { name: 'Category' }).last()
+    // one per split row. `exact`: each split row also has a "Subcategory"
+    // combobox, which a substring match on "Category" would pick up too.
+    const nextCategoryField = () =>
+      dialog.getByRole('combobox', { name: 'Category', exact: true }).last()
     const amountInputs = dialog.locator('input[type="number"]')
 
     await nextCategoryField().click()

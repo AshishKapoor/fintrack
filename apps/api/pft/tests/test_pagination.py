@@ -40,6 +40,7 @@ FINANCE_LIST_ENDPOINTS = [
     "savings-goals",
     "category-groups",
     "categories",
+    "subcategories",
     "payees",
     "tags",
     "transactions",

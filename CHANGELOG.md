@@ -29,8 +29,47 @@ The format is loosely [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   major version". Managed-Postgres deployments (`render.yaml`) are
   unaffected.
 
+### Added
+
+- **Subcategories.** Any category can have subcategories ("Food & Dining" →
+  Groceries, Restaurants, Coffee), managed from the Categories screen and
+  chosen - optionally - on every transaction form and per split leg. They are
+  carried on the category leg (`LedgerPosting.subcategory`), so budgets, rules
+  and every existing report keep working on the parent category unchanged.
+  New endpoint `/api/v1/finance/subcategories/`. Migrations `0022`-`0023` add
+  the table, the nullable column and a trigger that keeps a posting's
+  subcategory a child of its category; existing rows are not rewritten.
+- **Tags, end to end.** The `Tag` model and transaction tagging already
+  existed in the API; there is now a Tags screen (create, rename, search,
+  delete), a multi-select tag picker with inline create on every entry form,
+  tag chips in the register, and `?tags=` / `?tags_match=all` filters.
+- **Account selection on every entry form.** Quick Add (including on phones),
+  the add/edit dialogs and the register's inline row now show which account a
+  transaction is paid from or into, and let you change it; the choice is the
+  balancing posting, not a new column. Quick Add remembers the last account.
+- **Reports by subcategory, tag and account.** Three new report types -
+  `category_breakdown` (category totals with a subcategory drill-down),
+  `tag_spending` (one or several tags, with each transaction counted once in
+  the total however many selected tags it carries) and `account_summary`
+  (income, expenses, transfers and balances per account, plus a monthly
+  trend). `cash_flow`, `spending` and `custom` accept the same optional
+  `account_ids` / `category_ids` / `subcategory_ids` / `tag_ids` filters.
+- Transaction list filters `?account=`, `?category=`, `?subcategory=`,
+  `?tags=`, `?tags_match=`; posting responses gain `subcategory`,
+  `subcategory_name`, `account_type` and `account_currency_code`; transactions
+  gain read-only `tag_details`; categories, subcategories and tags gain a
+  read-only `transaction_count`.
+
 ### Changed
 
+- **Deleting a category that transactions use now answers `409`** with the
+  transaction count, instead of failing at commit on the ledger's zero-sum
+  trigger. Pass `?reassign_to=<same-kind category id>` to move the postings
+  (and merge its envelope assignments) first, or archive the category.
+  Subcategories behave the same way, with `?reassign_to=` (a sibling) or
+  `?detach=true` (keep the postings in the parent category).
+- The transaction list's `?type=` filter no longer inflates the listed amount
+  of a split transaction whose legs match more than once.
 - Improve contrast, keyboard access and mobile layouts throughout the web app.
   Colour themes now use a curated palette list while preserving FinTrack's
   typography and accessible money colours; retired theme selections fall back

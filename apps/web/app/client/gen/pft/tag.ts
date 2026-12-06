@@ -6,11 +6,19 @@
  * OpenAPI spec version: 1.0.0
  */
 
+/**
+ * `transaction_count` for the management screens' safe-delete flows.
+
+Read from a `usage_count` annotation when the viewset's queryset provides
+one (one query for a whole page), and counted directly otherwise - a
+create/update response has no annotation to read.
+ */
 export interface Tag {
   readonly id: number;
   budget_file: number;
   /** @maxLength 80 */
   name: string;
+  readonly transaction_count: number;
   readonly created_at: string;
   readonly updated_at: string;
 }

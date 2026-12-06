@@ -20,6 +20,7 @@ class LedgerPostingWrite:
         amount (str):
         account (int | None | Unset):
         category (int | None | Unset):
+        subcategory (int | None | Unset):
         memo (str | Unset):
         sort_order (int | Unset):
     """
@@ -28,6 +29,7 @@ class LedgerPostingWrite:
     amount: str
     account: int | None | Unset = UNSET
     category: int | None | Unset = UNSET
+    subcategory: int | None | Unset = UNSET
     memo: str | Unset = UNSET
     sort_order: int | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -49,6 +51,12 @@ class LedgerPostingWrite:
         else:
             category = self.category
 
+        subcategory: int | None | Unset
+        if isinstance(self.subcategory, Unset):
+            subcategory = UNSET
+        else:
+            subcategory = self.subcategory
+
         memo = self.memo
 
         sort_order = self.sort_order
@@ -65,6 +73,8 @@ class LedgerPostingWrite:
             field_dict["account"] = account
         if category is not UNSET:
             field_dict["category"] = category
+        if subcategory is not UNSET:
+            field_dict["subcategory"] = subcategory
         if memo is not UNSET:
             field_dict["memo"] = memo
         if sort_order is not UNSET:
@@ -97,6 +107,15 @@ class LedgerPostingWrite:
 
         category = _parse_category(d.pop("category", UNSET))
 
+        def _parse_subcategory(data: object) -> int | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(int | None | Unset, data)
+
+        subcategory = _parse_subcategory(d.pop("subcategory", UNSET))
+
         memo = d.pop("memo", UNSET)
 
         sort_order = d.pop("sort_order", UNSET)
@@ -106,6 +125,7 @@ class LedgerPostingWrite:
             amount=amount,
             account=account,
             category=category,
+            subcategory=subcategory,
             memo=memo,
             sort_order=sort_order,
         )

@@ -15,6 +15,7 @@ from ..types import UNSET, Unset
 if TYPE_CHECKING:
     from ..models.ledger_posting_read import LedgerPostingRead
     from ..models.ledger_posting_write import LedgerPostingWrite
+    from ..models.tag_summary import TagSummary
 
 
 T = TypeVar("T", bound="PatchedLedgerTransaction")
@@ -43,6 +44,7 @@ class PatchedLedgerTransaction:
         postings (list[LedgerPostingWrite] | Unset):
         posting_lines (list[LedgerPostingRead] | Unset):
         tags (list[int] | Unset):
+        tag_details (list[TagSummary] | Unset):
         created_at (datetime.datetime | Unset):
         updated_at (datetime.datetime | Unset):
     """
@@ -61,6 +63,7 @@ class PatchedLedgerTransaction:
     postings: list[LedgerPostingWrite] | Unset = UNSET
     posting_lines: list[LedgerPostingRead] | Unset = UNSET
     tags: list[int] | Unset = UNSET
+    tag_details: list[TagSummary] | Unset = UNSET
     created_at: datetime.datetime | Unset = UNSET
     updated_at: datetime.datetime | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -120,6 +123,13 @@ class PatchedLedgerTransaction:
         if not isinstance(self.tags, Unset):
             tags = self.tags
 
+        tag_details: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.tag_details, Unset):
+            tag_details = []
+            for tag_details_item_data in self.tag_details:
+                tag_details_item = tag_details_item_data.to_dict()
+                tag_details.append(tag_details_item)
+
         created_at: str | Unset = UNSET
         if not isinstance(self.created_at, Unset):
             created_at = self.created_at.isoformat()
@@ -159,6 +169,8 @@ class PatchedLedgerTransaction:
             field_dict["posting_lines"] = posting_lines
         if tags is not UNSET:
             field_dict["tags"] = tags
+        if tag_details is not UNSET:
+            field_dict["tag_details"] = tag_details
         if created_at is not UNSET:
             field_dict["created_at"] = created_at
         if updated_at is not UNSET:
@@ -170,6 +182,7 @@ class PatchedLedgerTransaction:
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.ledger_posting_read import LedgerPostingRead
         from ..models.ledger_posting_write import LedgerPostingWrite
+        from ..models.tag_summary import TagSummary
 
         d = dict(src_dict)
         id = d.pop("id", UNSET)
@@ -248,6 +261,15 @@ class PatchedLedgerTransaction:
 
         tags = cast(list[int], d.pop("tags", UNSET))
 
+        _tag_details = d.pop("tag_details", UNSET)
+        tag_details: list[TagSummary] | Unset = UNSET
+        if _tag_details is not UNSET:
+            tag_details = []
+            for tag_details_item_data in _tag_details:
+                tag_details_item = TagSummary.from_dict(tag_details_item_data)
+
+                tag_details.append(tag_details_item)
+
         _created_at = d.pop("created_at", UNSET)
         created_at: datetime.datetime | Unset
         if isinstance(_created_at, Unset):
@@ -277,6 +299,7 @@ class PatchedLedgerTransaction:
             postings=postings,
             posting_lines=posting_lines,
             tags=tags,
+            tag_details=tag_details,
             created_at=created_at,
             updated_at=updated_at,
         )

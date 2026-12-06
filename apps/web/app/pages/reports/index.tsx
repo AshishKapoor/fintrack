@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
 import { Pin, PinOff, Play, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -40,8 +41,36 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
+import { SearchableSelect } from '@/components/searchable-select'
+import { TagMultiSelect } from '@/components/tag-multi-select'
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control'
+import { useAllAccounts, useAllCategories, useAllSubcategories } from '@/lib/finance-lists'
+import { idsFromParam, subcategoriesFor } from '@/lib/transaction-dimensions'
+
+type ReportType = SavedReport['report_type']
+
+/** Report types that understand the shared account/category/subcategory/tag filters. */
+const FILTERABLE: ReadonlySet<ReportType> = new Set<ReportType>([
+  'cash_flow',
+  'spending',
+  'custom',
+  'category_breakdown',
+  'tag_spending',
+  'account_summary',
+])
+/** ...and the ones where expense vs income changes the answer. */
+const KIND_AWARE: ReadonlySet<ReportType> = new Set<ReportType>([
+  'category_breakdown',
+  'tag_spending',
+  'account_summary',
+])
+const KNOWN_TYPES: ReadonlySet<string> = new Set([
+  'net_worth',
+  ...FILTERABLE,
+])
 
 const today = new Date().toISOString().slice(0, 10)
+const startOfMonth = `${today.slice(0, 8)}01`
 
 export default function ReportsPage() {
   const { t } = useTranslation()
@@ -50,12 +79,36 @@ export default function ReportsPage() {
   const [runningReport, setRunningReport] = useState(false)
   const [result, setResult] = useState<Record<string, unknown> | null>(null)
 
-  const [reportType, setReportType] = useState<SavedReport['report_type']>('cash_flow')
-  const [startDate, setStartDate] = useState(today)
-  const [endDate, setEndDate] = useState(today)
+  // The tags page, a register filter or a pinned link can open this page on
+  // a specific report: /reports?type=tag_spending&tags=3&start_date=...
+  const [searchParams] = useSearchParams()
+  const linkedType = searchParams.get('type')
+  const [reportType, setReportType] = useState<ReportType>(() =>
+    linkedType && KNOWN_TYPES.has(linkedType) ? (linkedType as ReportType) : 'cash_flow',
+  )
+  const [startDate, setStartDate] = useState(
+    () => searchParams.get('start_date') ?? (linkedType ? startOfMonth : today),
+  )
+  const [endDate, setEndDate] = useState(() => searchParams.get('end_date') ?? today)
   const [groupBy, setGroupBy] = useState<'category' | 'month'>('category')
+  const [kind, setKind] = useState<'expense' | 'income'>('expense')
+  const [accountId, setAccountId] = useState<number | null>(
+    () => idsFromParam(searchParams.get('account'))[0] ?? null,
+  )
+  const [categoryId, setCategoryId] = useState<number | null>(
+    () => idsFromParam(searchParams.get('category'))[0] ?? null,
+  )
+  const [subcategoryId, setSubcategoryId] = useState<number | null>(
+    () => idsFromParam(searchParams.get('subcategory'))[0] ?? null,
+  )
+  const [tagIds, setTagIds] = useState<number[]>(() => idsFromParam(searchParams.get('tags')))
+  const [tagsMatch, setTagsMatch] = useState<'any' | 'all'>('any')
   const [saveName, setSaveName] = useState('')
   const [pinOnSave, setPinOnSave] = useState(false)
+
+  const { data: accounts } = useAllAccounts()
+  const { data: categories } = useAllCategories()
+  const { data: subcategories } = useAllSubcategories()
 
   const currentDefinition = useMemo(() => {
     const payload: Record<string, unknown> = {
@@ -73,8 +126,33 @@ export default function ReportsPage() {
       payload.group_by = groupBy
     }
 
+    // Filters combine (AND) and are applied server-side - see
+    // finance_services._report_filters. Only sent when set, so a saved
+    // report stays readable as plain JSON.
+    if (FILTERABLE.has(reportType)) {
+      if (KIND_AWARE.has(reportType) && reportType !== 'account_summary') payload.kind = kind
+      if (accountId) payload.account_ids = [accountId]
+      if (categoryId) payload.category_ids = [categoryId]
+      if (subcategoryId) payload.subcategory_ids = [subcategoryId]
+      if (tagIds.length) {
+        payload.tag_ids = [...tagIds].sort((a, b) => a - b)
+        if (tagsMatch === 'all' && tagIds.length > 1) payload.tags_match = 'all'
+      }
+    }
+
     return payload
-  }, [reportType, startDate, endDate, groupBy])
+  }, [
+    reportType,
+    startDate,
+    endDate,
+    groupBy,
+    kind,
+    accountId,
+    categoryId,
+    subcategoryId,
+    tagIds,
+    tagsMatch,
+  ])
 
   const refreshSavedReports = async () => {
     try {
@@ -105,6 +183,18 @@ export default function ReportsPage() {
       setRunningReport(false)
     }
   }
+
+  // Arriving through a deep link runs the linked report straight away.
+  // Deferred a tick, like the saved-report load above, so no setState runs
+  // inside the effect body (react-hooks/set-state-in-effect); the cleanup
+  // makes StrictMode's double-invoke run it once, not twice.
+  useEffect(() => {
+    if (!linkedType) return
+    const id = setTimeout(() => void handleRunAdhoc(), 0)
+    return () => clearTimeout(id)
+    // Runs once, for the definition the link produced.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedType])
 
   const handleSaveReport = async () => {
     if (!saveName.trim()) {
@@ -173,7 +263,7 @@ export default function ReportsPage() {
     )
   }
   return (
-    <div className='space-y-6 p-6'>
+    <div className='space-y-6 p-4 sm:p-6'>
       <Typography variant='h2' as='h1'>{t('reports.title')}</Typography>
 
       <Card>
@@ -194,7 +284,7 @@ export default function ReportsPage() {
           <div className='grid gap-4 md:grid-cols-4'>
             <div className='space-y-2'>
               <Label htmlFor='report-type'>{t('reports.type')}</Label>
-              <Select value={reportType} onValueChange={(value) => setReportType(value as SavedReport['report_type'])}>
+              <Select value={reportType} onValueChange={(value) => setReportType(value as ReportType)}>
                 <SelectTrigger id='report-type'>
                   <SelectValue placeholder={t('reports.reportType')} />
                 </SelectTrigger>
@@ -203,6 +293,13 @@ export default function ReportsPage() {
                   <SelectItem value='cash_flow'>{t('reports.typeCashFlow')}</SelectItem>
                   <SelectItem value='spending'>{t('reports.typeSpending')}</SelectItem>
                   <SelectItem value='custom'>{t('reports.typeCustom')}</SelectItem>
+                  <SelectItem value='category_breakdown'>
+                    {t('reports.typeCategoryBreakdown')}
+                  </SelectItem>
+                  <SelectItem value='tag_spending'>{t('reports.typeTagSpending')}</SelectItem>
+                  <SelectItem value='account_summary'>
+                    {t('reports.typeAccountSummary')}
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -255,6 +352,122 @@ export default function ReportsPage() {
               </div>
             )}
           </div>
+
+          {FILTERABLE.has(reportType) && (
+            <fieldset className='grid gap-4 rounded-md border p-3 md:grid-cols-2 xl:grid-cols-4'>
+              <legend className='px-1 text-sm font-medium'>{t('reports.filters')}</legend>
+              {KIND_AWARE.has(reportType) && reportType !== 'account_summary' && (
+                <div className='space-y-2 md:col-span-2 xl:col-span-4'>
+                  <span className='text-sm font-medium' id='report-kind-label'>
+                    {t('reports.kind')}
+                  </span>
+                  <SegmentedControl
+                    aria-labelledby='report-kind-label'
+                    value={kind}
+                    onValueChange={(value) => {
+                      setKind(value as 'expense' | 'income')
+                      setCategoryId(null)
+                      setSubcategoryId(null)
+                    }}
+                    className='flex'
+                  >
+                    <SegmentedControlItem value='expense'>
+                      {t('addTransaction.expense')}
+                    </SegmentedControlItem>
+                    <SegmentedControlItem value='income'>
+                      {t('addTransaction.income')}
+                    </SegmentedControlItem>
+                  </SegmentedControl>
+                </div>
+              )}
+              <div className='space-y-2'>
+                <Label htmlFor='report-account'>{t('reports.account')}</Label>
+                <SearchableSelect
+                  id='report-account'
+                  value={accountId}
+                  onChange={setAccountId}
+                  ariaLabel={t('reports.account')}
+                  placeholder={t('transactionsPage.allAccounts')}
+                  clearLabel={t('transactionsPage.allAccounts')}
+                  options={(accounts ?? []).map((account) => ({
+                    value: account.id,
+                    label: account.name,
+                    description: account.currency_code,
+                  }))}
+                />
+              </div>
+              <div className='space-y-2'>
+                <Label htmlFor='report-category'>{t('reports.category')}</Label>
+                <SearchableSelect
+                  id='report-category'
+                  value={categoryId}
+                  onChange={(next) => {
+                    setCategoryId(next)
+                    setSubcategoryId(null)
+                  }}
+                  ariaLabel={t('reports.category')}
+                  placeholder={t('transactionsPage.allCategories')}
+                  clearLabel={t('transactionsPage.allCategories')}
+                  options={(categories ?? [])
+                    .filter(
+                      (category) =>
+                        !KIND_AWARE.has(reportType) ||
+                        reportType === 'account_summary' ||
+                        category.kind === kind,
+                    )
+                    .map((category) => ({ value: category.id, label: category.name }))}
+                />
+              </div>
+              <div className='space-y-2'>
+                <Label htmlFor='report-subcategory'>{t('reports.subcategory')}</Label>
+                <SearchableSelect
+                  id='report-subcategory'
+                  value={subcategoryId}
+                  onChange={setSubcategoryId}
+                  disabled={!categoryId}
+                  ariaLabel={t('reports.subcategory')}
+                  placeholder={
+                    categoryId
+                      ? t('transactionsPage.allSubcategories')
+                      : t('dimensions.subcategoryPickCategoryFirst')
+                  }
+                  clearLabel={t('transactionsPage.allSubcategories')}
+                  options={subcategoriesFor(subcategories, categoryId, subcategoryId).map(
+                    (sub) => ({ value: sub.id, label: sub.name }),
+                  )}
+                />
+              </div>
+              <div className='space-y-2'>
+                <Label htmlFor='report-tags'>{t('reports.tags')}</Label>
+                <TagMultiSelect
+                  id='report-tags'
+                  budgetFileId={null}
+                  allowCreate={false}
+                  value={tagIds}
+                  onChange={setTagIds}
+                />
+                {tagIds.length > 1 && (
+                  <SegmentedControl
+                    aria-label={t('transactionsPage.tagsMatch')}
+                    value={tagsMatch}
+                    onValueChange={(value) => setTagsMatch(value as 'any' | 'all')}
+                  >
+                    <SegmentedControlItem value='any'>
+                      {t('transactionsPage.tagsMatchAny')}
+                    </SegmentedControlItem>
+                    <SegmentedControlItem value='all'>
+                      {t('transactionsPage.tagsMatchAll')}
+                    </SegmentedControlItem>
+                  </SegmentedControl>
+                )}
+              </div>
+              {reportType === 'tag_spending' && (
+                <p className='text-xs text-muted-foreground md:col-span-2 xl:col-span-4'>
+                  {tagIds.length === 0 ? t('reports.tagHintCompare') : t('reports.tagHintUnion')}
+                </p>
+              )}
+            </fieldset>
+          )}
 
           <div className='flex flex-wrap items-end gap-3'>
             <div className='flex-1 min-w-[220px] space-y-2'>
@@ -309,7 +522,11 @@ export default function ReportsPage() {
                   <TableRow key={report.id}>
                     <TableCell className='font-medium'>{report.name}</TableCell>
                     <TableCell>
-                      <Badge variant='outline'>{report.report_type}</Badge>
+                      <Badge variant='outline'>
+                        {t(`reports.typeLabels.${report.report_type}`, {
+                          defaultValue: report.report_type,
+                        })}
+                      </Badge>
                     </TableCell>
                     <TableCell>
                       <Button

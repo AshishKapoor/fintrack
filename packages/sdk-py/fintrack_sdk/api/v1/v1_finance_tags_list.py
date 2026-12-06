@@ -13,6 +13,7 @@ def _get_kwargs(
     *,
     page: int | Unset = UNSET,
     page_size: int | Unset = UNSET,
+    search: str | Unset = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
@@ -20,6 +21,8 @@ def _get_kwargs(
     params["page"] = page
 
     params["page_size"] = page_size
+
+    params["search"] = search
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -62,17 +65,20 @@ def sync_detailed(
     client: AuthenticatedClient,
     page: int | Unset = UNSET,
     page_size: int | Unset = UNSET,
+    search: str | Unset = UNSET,
 ) -> Response[PaginatedTagList]:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         page (int | Unset):
         page_size (int | Unset):
+        search (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -85,6 +91,7 @@ def sync_detailed(
     kwargs = _get_kwargs(
         page=page,
         page_size=page_size,
+        search=search,
     )
 
     response = client.get_httpx_client().request(
@@ -99,17 +106,20 @@ def sync(
     client: AuthenticatedClient,
     page: int | Unset = UNSET,
     page_size: int | Unset = UNSET,
+    search: str | Unset = UNSET,
 ) -> PaginatedTagList | None:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         page (int | Unset):
         page_size (int | Unset):
+        search (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -123,6 +133,7 @@ def sync(
         client=client,
         page=page,
         page_size=page_size,
+        search=search,
     ).parsed
 
 
@@ -131,17 +142,20 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     page: int | Unset = UNSET,
     page_size: int | Unset = UNSET,
+    search: str | Unset = UNSET,
 ) -> Response[PaginatedTagList]:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         page (int | Unset):
         page_size (int | Unset):
+        search (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -154,6 +168,7 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         page=page,
         page_size=page_size,
+        search=search,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -166,17 +181,20 @@ async def asyncio(
     client: AuthenticatedClient,
     page: int | Unset = UNSET,
     page_size: int | Unset = UNSET,
+    search: str | Unset = UNSET,
 ) -> PaginatedTagList | None:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         page (int | Unset):
         page_size (int | Unset):
+        search (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -191,5 +209,6 @@ async def asyncio(
             client=client,
             page=page,
             page_size=page_size,
+            search=search,
         )
     ).parsed

@@ -15,18 +15,25 @@ T = TypeVar("T", bound="PatchedTag")
 
 @_attrs_define
 class PatchedTag:
-    """
-    Attributes:
-        id (int | Unset):
-        budget_file (int | Unset):
-        name (str | Unset):
-        created_at (datetime.datetime | Unset):
-        updated_at (datetime.datetime | Unset):
+    """`transaction_count` for the management screens' safe-delete flows.
+
+    Read from a `usage_count` annotation when the viewset's queryset provides
+    one (one query for a whole page), and counted directly otherwise - a
+    create/update response has no annotation to read.
+
+        Attributes:
+            id (int | Unset):
+            budget_file (int | Unset):
+            name (str | Unset):
+            transaction_count (int | Unset):
+            created_at (datetime.datetime | Unset):
+            updated_at (datetime.datetime | Unset):
     """
 
     id: int | Unset = UNSET
     budget_file: int | Unset = UNSET
     name: str | Unset = UNSET
+    transaction_count: int | Unset = UNSET
     created_at: datetime.datetime | Unset = UNSET
     updated_at: datetime.datetime | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -37,6 +44,8 @@ class PatchedTag:
         budget_file = self.budget_file
 
         name = self.name
+
+        transaction_count = self.transaction_count
 
         created_at: str | Unset = UNSET
         if not isinstance(self.created_at, Unset):
@@ -55,6 +64,8 @@ class PatchedTag:
             field_dict["budget_file"] = budget_file
         if name is not UNSET:
             field_dict["name"] = name
+        if transaction_count is not UNSET:
+            field_dict["transaction_count"] = transaction_count
         if created_at is not UNSET:
             field_dict["created_at"] = created_at
         if updated_at is not UNSET:
@@ -70,6 +81,8 @@ class PatchedTag:
         budget_file = d.pop("budget_file", UNSET)
 
         name = d.pop("name", UNSET)
+
+        transaction_count = d.pop("transaction_count", UNSET)
 
         _created_at = d.pop("created_at", UNSET)
         created_at: datetime.datetime | Unset
@@ -89,6 +102,7 @@ class PatchedTag:
             id=id,
             budget_file=budget_file,
             name=name,
+            transaction_count=transaction_count,
             created_at=created_at,
             updated_at=updated_at,
         )

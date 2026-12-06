@@ -66,7 +66,11 @@ def sync_detailed(
     tenancy.budget_file_q - see ARCHITECTURE.md.
 
     Args:
-        body (Category):
+        body (Category): `transaction_count` for the management screens' safe-delete flows.
+
+            Read from a `usage_count` annotation when the viewset's queryset provides
+            one (one query for a whole page), and counted directly otherwise - a
+            create/update response has no annotation to read.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -100,7 +104,11 @@ def sync(
     tenancy.budget_file_q - see ARCHITECTURE.md.
 
     Args:
-        body (Category):
+        body (Category): `transaction_count` for the management screens' safe-delete flows.
+
+            Read from a `usage_count` annotation when the viewset's queryset provides
+            one (one query for a whole page), and counted directly otherwise - a
+            create/update response has no annotation to read.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -129,7 +137,11 @@ async def asyncio_detailed(
     tenancy.budget_file_q - see ARCHITECTURE.md.
 
     Args:
-        body (Category):
+        body (Category): `transaction_count` for the management screens' safe-delete flows.
+
+            Read from a `usage_count` annotation when the viewset's queryset provides
+            one (one query for a whole page), and counted directly otherwise - a
+            create/update response has no annotation to read.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -161,7 +173,11 @@ async def asyncio(
     tenancy.budget_file_q - see ARCHITECTURE.md.
 
     Args:
-        body (Category):
+        body (Category): `transaction_count` for the management screens' safe-delete flows.
+
+            Read from a `usage_count` annotation when the viewset's queryset provides
+            one (one query for a whole page), and counted directly otherwise - a
+            create/update response has no annotation to read.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

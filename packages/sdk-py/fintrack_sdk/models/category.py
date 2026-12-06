@@ -16,23 +16,30 @@ T = TypeVar("T", bound="Category")
 
 @_attrs_define
 class Category:
-    """
-    Attributes:
-        id (int):
-        budget_file (int):
-        name (str):
-        created_at (datetime.datetime):
-        updated_at (datetime.datetime):
-        group (int | None | Unset):
-        kind (KindEnum | Unset): * `income` - Income
-            * `expense` - Expense
-        is_archived (bool | Unset):
-        notes_md (str | Unset):
+    """`transaction_count` for the management screens' safe-delete flows.
+
+    Read from a `usage_count` annotation when the viewset's queryset provides
+    one (one query for a whole page), and counted directly otherwise - a
+    create/update response has no annotation to read.
+
+        Attributes:
+            id (int):
+            budget_file (int):
+            name (str):
+            transaction_count (int):
+            created_at (datetime.datetime):
+            updated_at (datetime.datetime):
+            group (int | None | Unset):
+            kind (KindEnum | Unset): * `income` - Income
+                * `expense` - Expense
+            is_archived (bool | Unset):
+            notes_md (str | Unset):
     """
 
     id: int
     budget_file: int
     name: str
+    transaction_count: int
     created_at: datetime.datetime
     updated_at: datetime.datetime
     group: int | None | Unset = UNSET
@@ -47,6 +54,8 @@ class Category:
         budget_file = self.budget_file
 
         name = self.name
+
+        transaction_count = self.transaction_count
 
         created_at = self.created_at.isoformat()
 
@@ -73,6 +82,7 @@ class Category:
                 "id": id,
                 "budget_file": budget_file,
                 "name": name,
+                "transaction_count": transaction_count,
                 "created_at": created_at,
                 "updated_at": updated_at,
             }
@@ -96,6 +106,8 @@ class Category:
         budget_file = d.pop("budget_file")
 
         name = d.pop("name")
+
+        transaction_count = d.pop("transaction_count")
 
         created_at = datetime.datetime.fromisoformat(d.pop("created_at"))
 
@@ -125,6 +137,7 @@ class Category:
             id=id,
             budget_file=budget_file,
             name=name,
+            transaction_count=transaction_count,
             created_at=created_at,
             updated_at=updated_at,
             group=group,

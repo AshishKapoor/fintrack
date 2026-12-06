@@ -22,6 +22,7 @@ from .models import (
     SavedReport,
     SavingsGoal,
     ScheduledTransaction,
+    Subcategory,
     SyncConnection,
     SyncConnectionAccount,
     Tag,
@@ -141,6 +142,13 @@ class CategoryAdmin(admin.ModelAdmin):
     search_fields = ("name",)
 
 
+@admin.register(Subcategory)
+class SubcategoryAdmin(admin.ModelAdmin):
+    list_display = ("name", "category", "budget_file", "is_archived")
+    list_filter = ("is_archived",)
+    search_fields = ("name", "category__name")
+
+
 @admin.register(Payee)
 class PayeeAdmin(admin.ModelAdmin):
     list_display = ("name", "budget_file")
@@ -156,7 +164,7 @@ class TagAdmin(admin.ModelAdmin):
 class LedgerPostingInline(admin.TabularInline):
     model = LedgerPosting
     extra = 0
-    fields = ("account", "category", "amount", "memo", "sort_order")
+    fields = ("account", "category", "subcategory", "amount", "memo", "sort_order")
 
 
 @admin.register(LedgerTransaction)

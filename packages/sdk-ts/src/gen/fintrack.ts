@@ -45,6 +45,7 @@ import type {
   PaginatedSavedReportList,
   PaginatedSavingsGoalList,
   PaginatedScheduledTransactionList,
+  PaginatedSubcategoryList,
   PaginatedSyncConnectionAccountList,
   PaginatedSyncConnectionList,
   PaginatedTagList,
@@ -66,6 +67,7 @@ import type {
   PatchedSavedReport,
   PatchedSavingsGoal,
   PatchedScheduledTransaction,
+  PatchedSubcategory,
   PatchedSyncConnection,
   PatchedTag,
   PatchedTransactionRule,
@@ -74,6 +76,7 @@ import type {
   SavedReport,
   SavingsGoal,
   ScheduledTransaction,
+  Subcategory,
   SuggestedCategory,
   SyncConnection,
   SyncConnectionAccount,
@@ -88,6 +91,7 @@ import type {
   V1FinanceBackupsListParams,
   V1FinanceBudgetFilesListParams,
   V1FinanceBudgetMonthsListParams,
+  V1FinanceCategoriesDestroyParams,
   V1FinanceCategoriesListParams,
   V1FinanceCategoryGroupsListParams,
   V1FinanceEnvelopeAssignmentsListParams,
@@ -100,6 +104,8 @@ import type {
   V1FinanceRulesListParams,
   V1FinanceSavingsGoalsListParams,
   V1FinanceScheduledTransactionsListParams,
+  V1FinanceSubcategoriesDestroyParams,
+  V1FinanceSubcategoriesListParams,
   V1FinanceSyncConnectionAccountsListParams,
   V1FinanceSyncConnectionsInstitutionsListParams,
   V1FinanceSyncConnectionsListParams,
@@ -2249,25 +2255,37 @@ export type v1FinanceCategoriesDestroyResponseSuccess = (v1FinanceCategoriesDest
 
 export type v1FinanceCategoriesDestroyResponse = (v1FinanceCategoriesDestroyResponseSuccess)
 
-export const getV1FinanceCategoriesDestroyUrl = (id: string,) => {
+export const getV1FinanceCategoriesDestroyUrl = (id: string,
+    params?: V1FinanceCategoriesDestroyParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/v1/finance/categories/${id}/`
+  return stringifiedParams.length > 0 ? `/api/v1/finance/categories/${id}/?${stringifiedParams}` : `/api/v1/finance/categories/${id}/`
 }
 
 /**
- * Base class for the finance viewsets.
+ * Delete a category without ever deleting ledger history.
  *
- * Enforces authentication and, on unsafe methods, that the target budget
- * file admits writes for this user (viewers are read-only). Every subclass
- * remains responsible for scoping its own get_queryset() through
- * tenancy.budget_file_q - see ARCHITECTURE.md.
+ * A posting's category FK is CASCADE at the database level, so a bare
+ * delete of a used category would take the postings with it - and the
+ * zero-sum trigger would then abort the commit with an opaque error.
+ * Instead: refuse (409, with the count) unless the caller names a
+ * same-kind category to move the postings to. Archiving
+ * (`is_archived`) remains the way to retire a category while keeping
+ * its history exactly as it is.
  */
-export const v1FinanceCategoriesDestroy = async (id: string, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceCategoriesDestroyResponse> => {
+export const v1FinanceCategoriesDestroy = async (id: string,
+    params?: V1FinanceCategoriesDestroyParams, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceCategoriesDestroyResponse> => {
 
-  return fintrackFetch<v1FinanceCategoriesDestroyResponse>(getV1FinanceCategoriesDestroyUrl(id),
+  return fintrackFetch<v1FinanceCategoriesDestroyResponse>(getV1FinanceCategoriesDestroyUrl(id,params),
   {
     ...options,
     method: 'DELETE'
@@ -5315,6 +5333,267 @@ return fintrackFetch<v1FinanceScheduledTransactionsRunDueCreateResponse>(getV1Fi
 
 
 
+export type v1FinanceSubcategoriesListResponse200 = {
+  data: PaginatedSubcategoryList
+  status: 200
+}
+
+export type v1FinanceSubcategoriesListResponseSuccess = (v1FinanceSubcategoriesListResponse200) & {
+  headers: Headers;
+};
+;
+
+export type v1FinanceSubcategoriesListResponse = (v1FinanceSubcategoriesListResponseSuccess)
+
+export const getV1FinanceSubcategoriesListUrl = (params?: V1FinanceSubcategoriesListParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/finance/subcategories/?${stringifiedParams}` : `/api/v1/finance/subcategories/`
+}
+
+/**
+ * Subcategories - see the Subcategory model for why these are a separate
+ * two-level table rather than a parent pointer on Category.
+ */
+export const v1FinanceSubcategoriesList = async (params?: V1FinanceSubcategoriesListParams, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceSubcategoriesListResponse> => {
+
+  return fintrackFetch<v1FinanceSubcategoriesListResponse>(getV1FinanceSubcategoriesListUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type v1FinanceSubcategoriesCreateResponse201 = {
+  data: Subcategory
+  status: 201
+}
+
+export type v1FinanceSubcategoriesCreateResponseSuccess = (v1FinanceSubcategoriesCreateResponse201) & {
+  headers: Headers;
+};
+;
+
+export type v1FinanceSubcategoriesCreateResponse = (v1FinanceSubcategoriesCreateResponseSuccess)
+
+export const getV1FinanceSubcategoriesCreateUrl = () => {
+
+
+
+
+  return `/api/v1/finance/subcategories/`
+}
+
+/**
+ * Subcategories - see the Subcategory model for why these are a separate
+ * two-level table rather than a parent pointer on Category.
+ */
+export const v1FinanceSubcategoriesCreate = async (subcategory: NonReadonly<Subcategory>, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceSubcategoriesCreateResponse> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Array.isArray(h)) return Object.fromEntries(h);
+    return h;
+  };
+return fintrackFetch<v1FinanceSubcategoriesCreateResponse>(getV1FinanceSubcategoriesCreateUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(subcategory)
+  }
+);}
+
+
+
+export type v1FinanceSubcategoriesRetrieveResponse200 = {
+  data: Subcategory
+  status: 200
+}
+
+export type v1FinanceSubcategoriesRetrieveResponseSuccess = (v1FinanceSubcategoriesRetrieveResponse200) & {
+  headers: Headers;
+};
+;
+
+export type v1FinanceSubcategoriesRetrieveResponse = (v1FinanceSubcategoriesRetrieveResponseSuccess)
+
+export const getV1FinanceSubcategoriesRetrieveUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/finance/subcategories/${id}/`
+}
+
+/**
+ * Subcategories - see the Subcategory model for why these are a separate
+ * two-level table rather than a parent pointer on Category.
+ */
+export const v1FinanceSubcategoriesRetrieve = async (id: string, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceSubcategoriesRetrieveResponse> => {
+
+  return fintrackFetch<v1FinanceSubcategoriesRetrieveResponse>(getV1FinanceSubcategoriesRetrieveUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type v1FinanceSubcategoriesUpdateResponse200 = {
+  data: Subcategory
+  status: 200
+}
+
+export type v1FinanceSubcategoriesUpdateResponseSuccess = (v1FinanceSubcategoriesUpdateResponse200) & {
+  headers: Headers;
+};
+;
+
+export type v1FinanceSubcategoriesUpdateResponse = (v1FinanceSubcategoriesUpdateResponseSuccess)
+
+export const getV1FinanceSubcategoriesUpdateUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/finance/subcategories/${id}/`
+}
+
+/**
+ * Subcategories - see the Subcategory model for why these are a separate
+ * two-level table rather than a parent pointer on Category.
+ */
+export const v1FinanceSubcategoriesUpdate = async (id: string,
+    subcategory: NonReadonly<Subcategory>, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceSubcategoriesUpdateResponse> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Array.isArray(h)) return Object.fromEntries(h);
+    return h;
+  };
+return fintrackFetch<v1FinanceSubcategoriesUpdateResponse>(getV1FinanceSubcategoriesUpdateUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(subcategory)
+  }
+);}
+
+
+
+export type v1FinanceSubcategoriesPartialUpdateResponse200 = {
+  data: Subcategory
+  status: 200
+}
+
+export type v1FinanceSubcategoriesPartialUpdateResponseSuccess = (v1FinanceSubcategoriesPartialUpdateResponse200) & {
+  headers: Headers;
+};
+;
+
+export type v1FinanceSubcategoriesPartialUpdateResponse = (v1FinanceSubcategoriesPartialUpdateResponseSuccess)
+
+export const getV1FinanceSubcategoriesPartialUpdateUrl = (id: string,) => {
+
+
+
+
+  return `/api/v1/finance/subcategories/${id}/`
+}
+
+/**
+ * Subcategories - see the Subcategory model for why these are a separate
+ * two-level table rather than a parent pointer on Category.
+ */
+export const v1FinanceSubcategoriesPartialUpdate = async (id: string,
+    patchedSubcategory?: NonReadonly<PatchedSubcategory>, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceSubcategoriesPartialUpdateResponse> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Array.isArray(h)) return Object.fromEntries(h);
+    return h;
+  };
+return fintrackFetch<v1FinanceSubcategoriesPartialUpdateResponse>(getV1FinanceSubcategoriesPartialUpdateUrl(id),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(patchedSubcategory)
+  }
+);}
+
+
+
+export type v1FinanceSubcategoriesDestroyResponse204 = {
+  data: void
+  status: 204
+}
+
+export type v1FinanceSubcategoriesDestroyResponseSuccess = (v1FinanceSubcategoriesDestroyResponse204) & {
+  headers: Headers;
+};
+;
+
+export type v1FinanceSubcategoriesDestroyResponse = (v1FinanceSubcategoriesDestroyResponseSuccess)
+
+export const getV1FinanceSubcategoriesDestroyUrl = (id: string,
+    params?: V1FinanceSubcategoriesDestroyParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/finance/subcategories/${id}/?${stringifiedParams}` : `/api/v1/finance/subcategories/${id}/`
+}
+
+/**
+ * Delete safely: an unused subcategory goes immediately; a used one
+ * needs either `reassign_to` (a sibling under the same parent) or
+ * `detach=true` (keep the postings in the parent category only).
+ * Without one of those the answer is 409 with the transaction count -
+ * never a silent change to anybody's history.
+ */
+export const v1FinanceSubcategoriesDestroy = async (id: string,
+    params?: V1FinanceSubcategoriesDestroyParams, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceSubcategoriesDestroyResponse> => {
+
+  return fintrackFetch<v1FinanceSubcategoriesDestroyResponse>(getV1FinanceSubcategoriesDestroyUrl(id,params),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
 export type v1FinanceSyncConnectionAccountsListResponse200 = {
   data: PaginatedSyncConnectionAccountList
   status: 200
@@ -6134,12 +6413,13 @@ export const getV1FinanceTagsListUrl = (params?: V1FinanceTagsListParams,) => {
 }
 
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
  *
- * Enforces authentication and, on unsafe methods, that the target budget
- * file admits writes for this user (viewers are read-only). Every subclass
- * remains responsible for scoping its own get_queryset() through
- * tenancy.budget_file_q - see ARCHITECTURE.md.
+ * A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+ * single posting: a split transaction tagged for a trip keeps its full
+ * per-category breakdown, and the tag reports count each transaction once.
+ * Deleting a tag removes only the label - no posting or amount changes - so
+ * unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsList = async (params?: V1FinanceTagsListParams, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceTagsListResponse> => {
 
@@ -6175,12 +6455,13 @@ export const getV1FinanceTagsCreateUrl = () => {
 }
 
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
  *
- * Enforces authentication and, on unsafe methods, that the target budget
- * file admits writes for this user (viewers are read-only). Every subclass
- * remains responsible for scoping its own get_queryset() through
- * tenancy.budget_file_q - see ARCHITECTURE.md.
+ * A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+ * single posting: a split transaction tagged for a trip keeps its full
+ * per-category breakdown, and the tag reports count each transaction once.
+ * Deleting a tag removes only the label - no posting or amount changes - so
+ * unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsCreate = async (tag: NonReadonly<Tag>, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceTagsCreateResponse> => {
 
@@ -6222,12 +6503,13 @@ export const getV1FinanceTagsRetrieveUrl = (id: string,) => {
 }
 
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
  *
- * Enforces authentication and, on unsafe methods, that the target budget
- * file admits writes for this user (viewers are read-only). Every subclass
- * remains responsible for scoping its own get_queryset() through
- * tenancy.budget_file_q - see ARCHITECTURE.md.
+ * A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+ * single posting: a split transaction tagged for a trip keeps its full
+ * per-category breakdown, and the tag reports count each transaction once.
+ * Deleting a tag removes only the label - no posting or amount changes - so
+ * unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsRetrieve = async (id: string, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceTagsRetrieveResponse> => {
 
@@ -6263,12 +6545,13 @@ export const getV1FinanceTagsUpdateUrl = (id: string,) => {
 }
 
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
  *
- * Enforces authentication and, on unsafe methods, that the target budget
- * file admits writes for this user (viewers are read-only). Every subclass
- * remains responsible for scoping its own get_queryset() through
- * tenancy.budget_file_q - see ARCHITECTURE.md.
+ * A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+ * single posting: a split transaction tagged for a trip keeps its full
+ * per-category breakdown, and the tag reports count each transaction once.
+ * Deleting a tag removes only the label - no posting or amount changes - so
+ * unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsUpdate = async (id: string,
     tag: NonReadonly<Tag>, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceTagsUpdateResponse> => {
@@ -6311,12 +6594,13 @@ export const getV1FinanceTagsPartialUpdateUrl = (id: string,) => {
 }
 
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
  *
- * Enforces authentication and, on unsafe methods, that the target budget
- * file admits writes for this user (viewers are read-only). Every subclass
- * remains responsible for scoping its own get_queryset() through
- * tenancy.budget_file_q - see ARCHITECTURE.md.
+ * A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+ * single posting: a split transaction tagged for a trip keeps its full
+ * per-category breakdown, and the tag reports count each transaction once.
+ * Deleting a tag removes only the label - no posting or amount changes - so
+ * unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsPartialUpdate = async (id: string,
     patchedTag?: NonReadonly<PatchedTag>, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceTagsPartialUpdateResponse> => {
@@ -6359,12 +6643,13 @@ export const getV1FinanceTagsDestroyUrl = (id: string,) => {
 }
 
 /**
- * Base class for the finance viewsets.
+ * Transaction-level labels ("Goa Trip 2026") that cut across categories.
  *
- * Enforces authentication and, on unsafe methods, that the target budget
- * file admits writes for this user (viewers are read-only). Every subclass
- * remains responsible for scoping its own get_queryset() through
- * tenancy.budget_file_q - see ARCHITECTURE.md.
+ * A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+ * single posting: a split transaction tagged for a trip keeps its full
+ * per-category breakdown, and the tag reports count each transaction once.
+ * Deleting a tag removes only the label - no posting or amount changes - so
+ * unlike categories it needs no reassignment step.
  */
 export const v1FinanceTagsDestroy = async (id: string, options?: Parameters<typeof fintrackFetch>[1]): Promise<v1FinanceTagsDestroyResponse> => {
 

@@ -5,8 +5,20 @@
  * Personal Finance Tracker API Documentation
  * OpenAPI spec version: 1.0.0
  */
+import type { V1FinanceTransactionsListTagsMatch } from './v1FinanceTransactionsListTagsMatch';
+import type { V1FinanceTransactionsListType } from './v1FinanceTransactionsListType';
 
 export type V1FinanceTransactionsListParams = {
+/**
+ * Comma-separated account ids: transactions with a leg on any.
+ */
+account?: string;
+budget_file?: number;
+/**
+ * Comma-separated category ids: transactions with a leg in any.
+ */
+category?: string;
+end_date?: string;
 /**
  * Which field to use when ordering the results.
  */
@@ -23,4 +35,21 @@ page_size?: number;
  * A search term.
  */
 search?: string;
+start_date?: string;
+/**
+ * Comma-separated subcategory ids: transactions with a leg in any.
+ */
+subcategory?: string;
+/**
+ * Comma-separated tag ids. See tags_match.
+ */
+tags?: string;
+/**
+ * 'any' (default): carries at least one tag; 'all': every tag.
+ */
+tags_match?: V1FinanceTransactionsListTagsMatch;
+/**
+ * Transactions with a category leg of this kind.
+ */
+type?: V1FinanceTransactionsListType;
 };

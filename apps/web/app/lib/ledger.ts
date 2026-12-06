@@ -35,6 +35,13 @@ export interface LedgerDisplay {
   title: string
   categoryId: number | null
   categoryName: string
+  /** The first category leg's subcategory, if it has one. */
+  subcategoryId: number | null
+  subcategoryName: string
+  /** The paying (expense) / receiving (income) account: the first account leg. */
+  accountId: number | null
+  accountName: string
+  tagNames: string[]
   payeeName: string
   /** Total across every category leg - the full amount for a split transaction, not just the first. */
   amount: number
@@ -57,12 +64,19 @@ export function displayFields(transaction: LedgerTransaction): LedgerDisplay {
   const kind: TransactionKind = raw < 0 ? 'income' : 'expense'
   const total = categoryLegs.reduce((sum, leg) => sum + Math.abs(Number(leg.amount)), 0)
   const payeeName = transaction.payee_name || ''
+  const accountLeg = accountLegOf(transaction)
   return {
     // payee_name is absent (not just empty) from the API response entirely
     // when there is no payee - see LedgerTransactionSerializer.payee_name.
+    // The same is true of account_name/category_name/subcategory_name.
     title: transaction.memo || payeeName || `Transaction ${transaction.id}`,
     categoryId: firstLeg?.category ?? null,
     categoryName: firstLeg?.category_name || '',
+    subcategoryId: categoryLegs[0]?.subcategory ?? null,
+    subcategoryName: categoryLegs[0]?.subcategory_name || '',
+    accountId: accountLeg?.account ?? null,
+    accountName: accountLeg?.account_name || '',
+    tagNames: (transaction.tag_details ?? []).map((tag) => tag.name),
     payeeName,
     amount: categoryLegs.length ? total : Math.abs(raw),
     kind,
@@ -91,9 +105,23 @@ export async function resolveDefaultAccountId(): Promise<number> {
   return account.id
 }
 
+/**
+ * The transaction's account leg - the account an expense was paid from or
+ * income was paid into. There is deliberately no `account` column on a
+ * transaction: in a double-entry ledger the account *is* the balancing
+ * posting, so this reads it from there. A transfer has two; this returns
+ * the first (the form surfaces that edge case through the transfer dialog,
+ * not here).
+ */
+export function accountLegOf(transaction: LedgerTransaction) {
+  return transaction.posting_lines.find((line) => line.account !== null && line.account !== undefined)
+}
+
 export interface SplitLeg {
   categoryId: number
   amount: string | number
+  /** Optional refinement of categoryId; must be one of its subcategories. */
+  subcategoryId?: number | null
 }
 
 /**
@@ -102,6 +130,11 @@ export interface SplitLeg {
  * see the backend's LedgerTransactionSerializer._validate_postings, which
  * only requires two-or-more balanced postings and has never actually
  * enforced exactly two.
+ *
+ * `accountId` is the account the user picked - the one place an account
+ * selection turns into ledger data. Whatever the split, the account leg is
+ * always the exact negative of the category legs' sum, so the transaction
+ * balances by construction.
  */
 export function buildSplitPostings(
   accountId: number,
@@ -111,7 +144,12 @@ export function buildSplitPostings(
   const categoryLegs = splits.map((split, index) => {
     const magnitude = Math.abs(Number(split.amount || 0)).toFixed(2)
     const categoryAmount = kind === 'income' ? `-${magnitude}` : magnitude
-    return { category: split.categoryId, amount: categoryAmount, sort_order: index + 1 }
+    return {
+      category: split.categoryId,
+      subcategory: split.subcategoryId ?? null,
+      amount: categoryAmount,
+      sort_order: index + 1,
+    }
   })
   const totalMagnitude = splits
     .reduce((sum, split) => sum + Math.abs(Number(split.amount || 0)), 0)
@@ -126,8 +164,20 @@ export function buildPostings(
   categoryId: number,
   amount: string | number,
   kind: TransactionKind,
+  subcategoryId: number | null = null,
 ) {
-  return buildSplitPostings(accountId, [{ categoryId, amount }], kind)
+  return buildSplitPostings(accountId, [{ categoryId, amount, subcategoryId }], kind)
+}
+
+/** The form-side split legs of an existing transaction, for editing. */
+export function splitsFromTransaction(transaction: LedgerTransaction): SplitLeg[] {
+  return transaction.posting_lines
+    .filter((line) => line.category !== null && line.category !== undefined)
+    .map((line) => ({
+      categoryId: line.category as number,
+      subcategoryId: line.subcategory ?? null,
+      amount: Math.abs(Number(line.amount)).toFixed(2),
+    }))
 }
 
 /**
@@ -142,9 +192,13 @@ export function useInvalidateLedger() {
       (key) => {
         const url = Array.isArray(key) ? key[0] : key
         if (typeof url !== 'string') return false
-        // Transaction lists, plus every aggregate derived from them.
+        // Transaction lists, plus every aggregate derived from them - the
+        // usage counts on tags/subcategories included, since a new tag
+        // created from a form lives in the tag list too.
         return (
           url.includes('/transactions/') ||
+          url.startsWith('/api/v1/finance/tags/') ||
+          url.startsWith('/api/v1/finance/subcategories/') ||
           url.startsWith('report/') ||
           url === 'envelope-snapshot' ||
           url === 'budget-file-balances'

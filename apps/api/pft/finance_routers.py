@@ -17,6 +17,7 @@ from .finance_views import (
     ReportViewSet,
     SavingsGoalViewSet,
     ScheduledTransactionViewSet,
+    SubcategoryViewSet,
     SyncConnectionAccountViewSet,
     SyncConnectionViewSet,
     TagViewSet,
@@ -29,6 +30,7 @@ router.register("accounts", AccountViewSet, basename="account")
 router.register("savings-goals", SavingsGoalViewSet, basename="savings-goal")
 router.register("category-groups", CategoryGroupViewSet, basename="category-group")
 router.register("categories", CategoryViewSet, basename="category")
+router.register("subcategories", SubcategoryViewSet, basename="subcategory")
 router.register("payees", PayeeViewSet, basename="payee")
 router.register("tags", TagViewSet, basename="tag")
 router.register("transactions", LedgerTransactionViewSet, basename="transaction")

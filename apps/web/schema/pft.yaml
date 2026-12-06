@@ -1319,18 +1319,27 @@ paths:
     delete:
       operationId: v1_finance_categories_destroy
       description: |-
-        Base class for the finance viewsets.
+        Delete a category without ever deleting ledger history.
 
-        Enforces authentication and, on unsafe methods, that the target budget
-        file admits writes for this user (viewers are read-only). Every subclass
-        remains responsible for scoping its own get_queryset() through
-        tenancy.budget_file_q - see ARCHITECTURE.md.
+        A posting's category FK is CASCADE at the database level, so a bare
+        delete of a used category would take the postings with it - and the
+        zero-sum trigger would then abort the commit with an opaque error.
+        Instead: refuse (409, with the count) unless the caller names a
+        same-kind category to move the postings to. Archiving
+        (`is_archived`) remains the way to retire a category while keeping
+        its history exactly as it is.
       parameters:
       - in: path
         name: id
         schema:
           type: string
         required: true
+      - in: query
+        name: reassign_to
+        schema:
+          type: integer
+        description: Move every posting and envelope assignment to this category of
+          the same kind before deleting. Required when the category is in use.
       tags:
       - v1
       security:
@@ -3258,6 +3267,178 @@ paths:
               schema:
                 $ref: '#/components/schemas/ScheduledTransaction'
           description: ''
+  /api/v1/finance/subcategories/:
+    get:
+      operationId: v1_finance_subcategories_list
+      description: |-
+        Subcategories - see the Subcategory model for why these are a separate
+        two-level table rather than a parent pointer on Category.
+      parameters:
+      - in: query
+        name: budget_file
+        schema:
+          type: integer
+      - in: query
+        name: category
+        schema:
+          type: string
+        description: Comma-separated parent category ids.
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      tags:
+      - v1
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedSubcategoryList'
+          description: ''
+    post:
+      operationId: v1_finance_subcategories_create
+      description: |-
+        Subcategories - see the Subcategory model for why these are a separate
+        two-level table rather than a parent pointer on Category.
+      tags:
+      - v1
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Subcategory'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subcategory'
+          description: ''
+  /api/v1/finance/subcategories/{id}/:
+    get:
+      operationId: v1_finance_subcategories_retrieve
+      description: |-
+        Subcategories - see the Subcategory model for why these are a separate
+        two-level table rather than a parent pointer on Category.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      tags:
+      - v1
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subcategory'
+          description: ''
+    put:
+      operationId: v1_finance_subcategories_update
+      description: |-
+        Subcategories - see the Subcategory model for why these are a separate
+        two-level table rather than a parent pointer on Category.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      tags:
+      - v1
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Subcategory'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subcategory'
+          description: ''
+    patch:
+      operationId: v1_finance_subcategories_partial_update
+      description: |-
+        Subcategories - see the Subcategory model for why these are a separate
+        two-level table rather than a parent pointer on Category.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      tags:
+      - v1
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedSubcategory'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subcategory'
+          description: ''
+    delete:
+      operationId: v1_finance_subcategories_destroy
+      description: |-
+        Delete safely: an unused subcategory goes immediately; a used one
+        needs either `reassign_to` (a sibling under the same parent) or
+        `detach=true` (keep the postings in the parent category only).
+        Without one of those the answer is 409 with the transaction count -
+        never a silent change to anybody's history.
+      parameters:
+      - in: query
+        name: detach
+        schema:
+          type: boolean
+        description: Clear the subcategory from its postings (they stay in the parent
+          category) before deleting.
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      - in: query
+        name: reassign_to
+        schema:
+          type: integer
+        description: Move this subcategory's postings to another subcategory of the
+          same parent category before deleting.
+      tags:
+      - v1
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
   /api/v1/finance/sync-connection-accounts/:
     get:
       operationId: v1_finance_sync_connection_accounts_list
@@ -3782,12 +3963,13 @@ paths:
     get:
       operationId: v1_finance_tags_list
       description: |-
-        Base class for the finance viewsets.
+        Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-        Enforces authentication and, on unsafe methods, that the target budget
-        file admits writes for this user (viewers are read-only). Every subclass
-        remains responsible for scoping its own get_queryset() through
-        tenancy.budget_file_q - see ARCHITECTURE.md.
+        A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+        single posting: a split transaction tagged for a trip keeps its full
+        per-category breakdown, and the tag reports count each transaction once.
+        Deleting a tag removes only the label - no posting or amount changes - so
+        unlike categories it needs no reassignment step.
       parameters:
       - name: page
         required: false
@@ -3801,6 +3983,12 @@ paths:
         description: Number of results to return per page.
         schema:
           type: integer
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
       tags:
       - v1
       security:
@@ -3815,12 +4003,13 @@ paths:
     post:
       operationId: v1_finance_tags_create
       description: |-
-        Base class for the finance viewsets.
+        Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-        Enforces authentication and, on unsafe methods, that the target budget
-        file admits writes for this user (viewers are read-only). Every subclass
-        remains responsible for scoping its own get_queryset() through
-        tenancy.budget_file_q - see ARCHITECTURE.md.
+        A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+        single posting: a split transaction tagged for a trip keeps its full
+        per-category breakdown, and the tag reports count each transaction once.
+        Deleting a tag removes only the label - no posting or amount changes - so
+        unlike categories it needs no reassignment step.
       tags:
       - v1
       requestBody:
@@ -3842,12 +4031,13 @@ paths:
     get:
       operationId: v1_finance_tags_retrieve
       description: |-
-        Base class for the finance viewsets.
+        Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-        Enforces authentication and, on unsafe methods, that the target budget
-        file admits writes for this user (viewers are read-only). Every subclass
-        remains responsible for scoping its own get_queryset() through
-        tenancy.budget_file_q - see ARCHITECTURE.md.
+        A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+        single posting: a split transaction tagged for a trip keeps its full
+        per-category breakdown, and the tag reports count each transaction once.
+        Deleting a tag removes only the label - no posting or amount changes - so
+        unlike categories it needs no reassignment step.
       parameters:
       - in: path
         name: id
@@ -3868,12 +4058,13 @@ paths:
     put:
       operationId: v1_finance_tags_update
       description: |-
-        Base class for the finance viewsets.
+        Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-        Enforces authentication and, on unsafe methods, that the target budget
-        file admits writes for this user (viewers are read-only). Every subclass
-        remains responsible for scoping its own get_queryset() through
-        tenancy.budget_file_q - see ARCHITECTURE.md.
+        A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+        single posting: a split transaction tagged for a trip keeps its full
+        per-category breakdown, and the tag reports count each transaction once.
+        Deleting a tag removes only the label - no posting or amount changes - so
+        unlike categories it needs no reassignment step.
       parameters:
       - in: path
         name: id
@@ -3900,12 +4091,13 @@ paths:
     patch:
       operationId: v1_finance_tags_partial_update
       description: |-
-        Base class for the finance viewsets.
+        Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-        Enforces authentication and, on unsafe methods, that the target budget
-        file admits writes for this user (viewers are read-only). Every subclass
-        remains responsible for scoping its own get_queryset() through
-        tenancy.budget_file_q - see ARCHITECTURE.md.
+        A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+        single posting: a split transaction tagged for a trip keeps its full
+        per-category breakdown, and the tag reports count each transaction once.
+        Deleting a tag removes only the label - no posting or amount changes - so
+        unlike categories it needs no reassignment step.
       parameters:
       - in: path
         name: id
@@ -3931,12 +4123,13 @@ paths:
     delete:
       operationId: v1_finance_tags_destroy
       description: |-
-        Base class for the finance viewsets.
+        Transaction-level labels ("Goa Trip 2026") that cut across categories.
 
-        Enforces authentication and, on unsafe methods, that the target budget
-        file admits writes for this user (viewers are read-only). Every subclass
-        remains responsible for scoping its own get_queryset() through
-        tenancy.budget_file_q - see ARCHITECTURE.md.
+        A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+        single posting: a split transaction tagged for a trip keeps its full
+        per-category breakdown, and the tag reports count each transaction once.
+        Deleting a tag removes only the label - no posting or amount changes - so
+        unlike categories it needs no reassignment step.
       parameters:
       - in: path
         name: id
@@ -3961,6 +4154,25 @@ paths:
         remains responsible for scoping its own get_queryset() through
         tenancy.budget_file_q - see ARCHITECTURE.md.
       parameters:
+      - in: query
+        name: account
+        schema:
+          type: string
+        description: 'Comma-separated account ids: transactions with a leg on any.'
+      - in: query
+        name: budget_file
+        schema:
+          type: integer
+      - in: query
+        name: category
+        schema:
+          type: string
+        description: 'Comma-separated category ids: transactions with a leg in any.'
+      - in: query
+        name: end_date
+        schema:
+          type: string
+          format: date
       - name: ordering
         required: false
         in: query
@@ -3985,6 +4197,39 @@ paths:
         description: A search term.
         schema:
           type: string
+      - in: query
+        name: start_date
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: subcategory
+        schema:
+          type: string
+        description: 'Comma-separated subcategory ids: transactions with a leg in
+          any.'
+      - in: query
+        name: tags
+        schema:
+          type: string
+        description: Comma-separated tag ids. See tags_match.
+      - in: query
+        name: tags_match
+        schema:
+          type: string
+          enum:
+          - all
+          - any
+        description: '''any'' (default): carries at least one tag; ''all'': every
+          tag.'
+      - in: query
+        name: type
+        schema:
+          type: string
+          enum:
+          - expense
+          - income
+        description: Transactions with a category leg of this kind.
       tags:
       - v1
       security:
@@ -4897,6 +5142,12 @@ components:
       - year
     Category:
       type: object
+      description: |-
+        `transaction_count` for the management screens' safe-delete flows.
+
+        Read from a `usage_count` annotation when the viewset's queryset provides
+        one (one query for a whole page), and counted directly otherwise - a
+        create/update response has no annotation to read.
       properties:
         id:
           type: integer
@@ -4915,6 +5166,9 @@ components:
           type: boolean
         notes_md:
           type: string
+        transaction_count:
+          type: integer
+          readOnly: true
         created_at:
           type: string
           format: date-time
@@ -4928,6 +5182,7 @@ components:
       - created_at
       - id
       - name
+      - transaction_count
       - updated_at
     CategoryGroup:
       type: object
@@ -5287,10 +5542,22 @@ components:
         account_name:
           type: string
           readOnly: true
+        account_type:
+          type: string
+          readOnly: true
+        account_currency_code:
+          type: string
+          readOnly: true
         category:
           type: integer
           nullable: true
         category_name:
+          type: string
+          readOnly: true
+        subcategory:
+          type: integer
+          nullable: true
+        subcategory_name:
           type: string
           readOnly: true
         amount:
@@ -5305,10 +5572,13 @@ components:
           maximum: 2147483647
           minimum: 0
       required:
+      - account_currency_code
       - account_name
+      - account_type
       - amount
       - category_name
       - id
+      - subcategory_name
     LedgerPostingWrite:
       type: object
       properties:
@@ -5319,6 +5589,9 @@ components:
           type: integer
           nullable: true
         category:
+          type: integer
+          nullable: true
+        subcategory:
           type: integer
           nullable: true
         amount:
@@ -5381,6 +5654,11 @@ components:
           type: array
           items:
             type: integer
+        tag_details:
+          type: array
+          items:
+            $ref: '#/components/schemas/TagSummary'
+          readOnly: true
         created_at:
           type: string
           format: date-time
@@ -5396,6 +5674,7 @@ components:
       - payee_name
       - posting_lines
       - postings
+      - tag_details
       - transaction_date
       - updated_at
     ModeEnum:
@@ -5943,6 +6222,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ScheduledTransaction'
+    PaginatedSubcategoryList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Subcategory'
     PaginatedSyncConnectionAccountList:
       type: object
       required:
@@ -6164,6 +6466,12 @@ components:
           readOnly: true
     PatchedCategory:
       type: object
+      description: |-
+        `transaction_count` for the management screens' safe-delete flows.
+
+        Read from a `usage_count` annotation when the viewset's queryset provides
+        one (one query for a whole page), and counted directly otherwise - a
+        create/update response has no annotation to read.
       properties:
         id:
           type: integer
@@ -6182,6 +6490,9 @@ components:
           type: boolean
         notes_md:
           type: string
+        transaction_count:
+          type: integer
+          readOnly: true
         created_at:
           type: string
           format: date-time
@@ -6401,6 +6712,11 @@ components:
           type: array
           items:
             type: integer
+        tag_details:
+          type: array
+          items:
+            $ref: '#/components/schemas/TagSummary'
+          readOnly: true
         created_at:
           type: string
           format: date-time
@@ -6598,6 +6914,50 @@ components:
           type: string
           format: date-time
           readOnly: true
+    PatchedSubcategory:
+      type: object
+      description: |-
+        A child of exactly one Category, in that category's budget file.
+
+        `budget_file` is read-only and always taken from `category` (see
+        Subcategory.save), so there is no way to ask for a subcategory whose
+        parent lives in another workspace - the only id a caller supplies is the
+        category's, and that is ownership-checked below.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        budget_file:
+          type: integer
+          readOnly: true
+        category:
+          type: integer
+        category_name:
+          type: string
+          readOnly: true
+        kind:
+          type: string
+          readOnly: true
+        name:
+          type: string
+          maxLength: 120
+        is_archived:
+          type: boolean
+        sort_order:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+        transaction_count:
+          type: integer
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
     PatchedSyncConnection:
       type: object
       properties:
@@ -6641,6 +7001,12 @@ components:
           readOnly: true
     PatchedTag:
       type: object
+      description: |-
+        `transaction_count` for the management screens' safe-delete flows.
+
+        Read from a `usage_count` annotation when the viewset's queryset provides
+        one (one query for a whole page), and counted directly otherwise - a
+        create/update response has no annotation to read.
       properties:
         id:
           type: integer
@@ -6650,6 +7016,9 @@ components:
         name:
           type: string
           maxLength: 80
+        transaction_count:
+          type: integer
+          readOnly: true
         created_at:
           type: string
           format: date-time
@@ -6750,6 +7119,9 @@ components:
       - cash_flow_sankey
       - subscriptions
       - debt_payoff
+      - category_breakdown
+      - tag_spending
+      - account_summary
       type: string
       description: |-
         * `net_worth` - Net Worth
@@ -6760,6 +7132,9 @@ components:
         * `cash_flow_sankey` - Cash Flow Sankey
         * `subscriptions` - Subscriptions
         * `debt_payoff` - Debt Payoff
+        * `category_breakdown` - Category Breakdown
+        * `tag_spending` - Tag Spending
+        * `account_summary` - Account Summary
     RoleEnum:
       enum:
       - admin
@@ -6916,6 +7291,60 @@ components:
         * `scheduled` - Scheduled
         * `transfer` - Transfer
         * `sync` - Bank Sync
+    Subcategory:
+      type: object
+      description: |-
+        A child of exactly one Category, in that category's budget file.
+
+        `budget_file` is read-only and always taken from `category` (see
+        Subcategory.save), so there is no way to ask for a subcategory whose
+        parent lives in another workspace - the only id a caller supplies is the
+        category's, and that is ownership-checked below.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        budget_file:
+          type: integer
+          readOnly: true
+        category:
+          type: integer
+        category_name:
+          type: string
+          readOnly: true
+        kind:
+          type: string
+          readOnly: true
+        name:
+          type: string
+          maxLength: 120
+        is_archived:
+          type: boolean
+        sort_order:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+        transaction_count:
+          type: integer
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - budget_file
+      - category
+      - category_name
+      - created_at
+      - id
+      - kind
+      - name
+      - transaction_count
+      - updated_at
     SuggestedCategory:
       type: object
       description: |-
@@ -6932,6 +7361,11 @@ components:
         source:
           type: string
           nullable: true
+        subcategory:
+          type: integer
+          nullable: true
+        subcategory_name:
+          type: string
       required:
       - category
       - category_name
@@ -7064,6 +7498,12 @@ components:
         * `revoked` - Revoked
     Tag:
       type: object
+      description: |-
+        `transaction_count` for the management screens' safe-delete flows.
+
+        Read from a `usage_count` annotation when the viewset's queryset provides
+        one (one query for a whole page), and counted directly otherwise - a
+        create/update response has no annotation to read.
       properties:
         id:
           type: integer
@@ -7073,6 +7513,9 @@ components:
         name:
           type: string
           maxLength: 80
+        transaction_count:
+          type: integer
+          readOnly: true
         created_at:
           type: string
           format: date-time
@@ -7086,7 +7529,20 @@ components:
       - created_at
       - id
       - name
+      - transaction_count
       - updated_at
+    TagSummary:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          readOnly: true
+      required:
+      - id
+      - name
     TokenObtainPair:
       type: object
       properties:

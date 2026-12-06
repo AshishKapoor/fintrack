@@ -2,7 +2,7 @@
 
 import { formatDateForApi } from '@/lib/date'
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Plus, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
@@ -334,6 +334,9 @@ export default function AccountsPage() {
                     {syncingRates ? t('accounts.fetchingRates') : t('accounts.fetchRates')}
                   </Button>
                 )}
+                <Button variant='outline' asChild>
+                  <Link to='/reports?type=account_summary'>{t('accounts.summaryReport')}</Link>
+                </Button>
                 <Button onClick={openCreate}>
                   <Plus className='mr-1 h-4 w-4' /> {t('accounts.addAccount')}
                 </Button>
@@ -379,6 +382,13 @@ export default function AccountsPage() {
                             )}
                           </TableCell>
                           <TableCell className='space-x-1 text-right'>
+                            {/* The account's own transaction history: the
+                                register filtered to postings on it. */}
+                            <Button variant='ghost' size='sm' asChild>
+                              <Link to={`/transactions?account=${account.id}`}>
+                                {t('accounts.history')}
+                              </Link>
+                            </Button>
                             <Button variant='ghost' size='sm' onClick={() => openEdit(account)}>
                               {t('accounts.edit')}
                             </Button>

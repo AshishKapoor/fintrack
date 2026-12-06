@@ -30,8 +30,20 @@ class BudgetFileContractMigrationTests(TransactionTestCase):
         executor.loader.build_graph()
         return executor.loader.project_state([("pft", target)]).apps
 
+    @staticmethod
+    def _latest_migration():
+        """The current leaf of pft's migration graph - see the same helper in
+        test_legacy_api_retirement.py. Returning to AFTER instead stranded the
+        database at 0021 for every test that ran after this class once 0022
+        added LedgerPosting.subcategory.
+        """
+        loader = MigrationExecutor(connection).loader
+        loader.build_graph()
+        (leaf,) = [node for node in loader.graph.leaf_nodes() if node[0] == "pft"]
+        return leaf[1]
+
     def tearDown(self):
-        self._migrate(self.AFTER)
+        self._migrate(self._latest_migration())
 
     def test_upgrade_backfills_organizations_and_carries_defaults(self):
         old = self._migrate(self.BEFORE)

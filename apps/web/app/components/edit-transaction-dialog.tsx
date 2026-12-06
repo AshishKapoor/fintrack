@@ -1,17 +1,19 @@
 'use client'
 
-import { useAllCategories } from '@/lib/finance-lists'
-
 import type { LedgerTransaction } from '@/client/gen/pft/ledgerTransaction'
 import { v1FinanceTransactionsUpdate } from '@/client/gen/pft/v1/v1'
 import {
+  accountLegOf,
   buildSplitPostings,
-  resolveDefaultAccountId,
+  splitsFromTransaction,
   useInvalidateLedger,
   type SplitLeg,
   type TransactionKind,
 } from '@/lib/ledger'
-import { getDefaultBudgetFile } from '@/lib/finance-client'
+import { accountForSave, useEntryLists } from '@/lib/entry-form'
+import { AccountSelect } from '@/components/account-select'
+import { CategorySubcategoryFields } from '@/components/category-fields'
+import { TagMultiSelect } from '@/components/tag-multi-select'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import {
@@ -27,13 +29,6 @@ import { Label } from '@/components/ui/label'
 import { PayeeCombobox } from '@/components/payee-combobox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { SplitPostingsEditor } from '@/components/split-postings-editor'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
@@ -42,7 +37,6 @@ import { CalendarIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import useSWR from 'swr'
 
 export function EditTransactionDialog({
   open,
@@ -58,13 +52,20 @@ export function EditTransactionDialog({
   const [date, setDate] = useState<Date | undefined>(new Date())
   const [title, setTitle] = useState('')
   const [amount, setAmount] = useState('')
-  const [selectedCategory, setSelectedCategory] = useState('')
+  const [categoryId, setCategoryId] = useState<number | null>(null)
+  const [subcategoryId, setSubcategoryId] = useState<number | null>(null)
+  const [accountId, setAccountId] = useState<number | null>(null)
+  const [tagIds, setTagIds] = useState<number[]>([])
   const [payeeId, setPayeeId] = useState<number | null>(null)
   const [splitMode, setSplitMode] = useState(false)
-  const [splits, setSplits] = useState<SplitLeg[]>([{ categoryId: 0, amount: '' }])
+  const [splits, setSplits] = useState<SplitLeg[]>([
+    { categoryId: 0, subcategoryId: null, amount: '' },
+  ])
 
-  const { data: categories, isLoading: isLoadingCategories } = useAllCategories()
-  const { data: activeFile } = useSWR('active-budget-file', getDefaultBudgetFile)
+  // The account already on this transaction stays selectable even if it has
+  // since been archived - editing a memo must not silently move the money.
+  const originalAccountId = accountLegOf(transaction)?.account ?? null
+  const lists = useEntryLists(kind, originalAccountId)
   const refreshLedger = useInvalidateLedger()
 
   // Initialize form with transaction data. Deferred a tick so the setState
@@ -75,6 +76,7 @@ export function EditTransactionDialog({
 
     function initialise() {
       if (!transaction) return
+      const legs = splitsFromTransaction(transaction)
       const categoryLegs = transaction.posting_lines.filter((line) => line.category !== null)
       const raw = categoryLegs.reduce((sum, leg) => sum + Number(leg.amount), 0)
       const inferredKind: TransactionKind = raw < 0 ? 'income' : 'expense'
@@ -84,20 +86,25 @@ export function EditTransactionDialog({
       setTitle(transaction.memo || `Transaction ${transaction.id}`)
       setAmount(total.toFixed(2))
       setPayeeId(transaction.payee ?? null)
+      setAccountId(accountLegOf(transaction)?.account ?? null)
+      setTagIds([...(transaction.tags ?? [])])
 
-      if (categoryLegs.length > 1) {
+      if (legs.length > 1) {
         setSplitMode(true)
-        setSplits(
-          categoryLegs.map((leg) => ({
-            categoryId: leg.category as number,
-            amount: Math.abs(Number(leg.amount)).toFixed(2),
-          })),
-        )
-        setSelectedCategory('')
+        setSplits(legs)
+        setCategoryId(null)
+        setSubcategoryId(null)
       } else {
         setSplitMode(false)
-        setSelectedCategory(categoryLegs[0]?.category ? String(categoryLegs[0].category) : '')
-        setSplits([{ categoryId: categoryLegs[0]?.category ?? 0, amount: total.toFixed(2) }])
+        setCategoryId(legs[0]?.categoryId ?? null)
+        setSubcategoryId(legs[0]?.subcategoryId ?? null)
+        setSplits([
+          {
+            categoryId: legs[0]?.categoryId ?? 0,
+            subcategoryId: legs[0]?.subcategoryId ?? null,
+            amount: total.toFixed(2),
+          },
+        ])
       }
 
       if (transaction.transaction_date) {
@@ -109,9 +116,10 @@ export function EditTransactionDialog({
   const toggleSplitMode = (enabled: boolean) => {
     setSplitMode(enabled)
     if (enabled) {
-      setSplits([{ categoryId: parseInt(selectedCategory) || 0, amount }])
+      setSplits([{ categoryId: categoryId ?? 0, subcategoryId, amount }])
     } else if (splits[0]?.categoryId) {
-      setSelectedCategory(String(splits[0].categoryId))
+      setCategoryId(splits[0].categoryId)
+      setSubcategoryId(splits[0].subcategoryId ?? null)
     }
   }
 
@@ -120,18 +128,19 @@ export function EditTransactionDialog({
 
     try {
       // A PUT replaces the posting set wholesale: the API deletes the old legs
-      // and writes the new balanced set, keeping the invariant intact.
-      const accountLeg = transaction.posting_lines.find((line) => line.account !== null)
-      const accountId = accountLeg?.account ?? (await resolveDefaultAccountId())
-      const effectiveSplits = splitMode
+      // and writes the new balanced set, keeping the invariant intact. Tags
+      // are sent explicitly so removing the last one really removes it.
+      const postingAccountId = await accountForSave(accountId)
+      const effectiveSplits: SplitLeg[] = splitMode
         ? splits
-        : [{ categoryId: parseInt(selectedCategory), amount }]
+        : [{ categoryId: categoryId as number, subcategoryId, amount }]
       await v1FinanceTransactionsUpdate(String(transaction.id), {
         budget_file: transaction.budget_file,
         transaction_date: format(date, 'yyyy-MM-dd'),
         memo: title,
         payee: payeeId,
-        postings: buildSplitPostings(accountId, effectiveSplits, kind),
+        tags: tagIds,
+        postings: buildSplitPostings(postingAccountId, effectiveSplits, kind),
       } as never)
 
       await refreshLedger()
@@ -144,16 +153,9 @@ export function EditTransactionDialog({
     }
   }
 
-  if (isLoadingCategories) {
+  if (lists.isLoadingCategories) {
     return null
   }
-
-  const filteredCategories = (categories ?? []).filter(
-    (category) =>
-      category.kind === kind &&
-      !category.is_archived &&
-      (activeFile ? category.budget_file === activeFile.id : true),
-  )
 
   const splitTotalValid =
     !splitMode ||
@@ -164,11 +166,15 @@ export function EditTransactionDialog({
           Math.abs(Number(amount || 0)),
       ) < 0.005)
 
-  const canSave = !!title && !!amount && (splitMode ? splitTotalValid : !!selectedCategory)
+  const canSave =
+    !!title &&
+    !!amount &&
+    (splitMode ? splitTotalValid : !!categoryId) &&
+    (accountId !== null || lists.accounts.length === 0)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-[425px]'>
+      <DialogContent className='max-h-[90dvh] overflow-y-auto sm:max-w-lg'>
         <DialogHeader>
           <DialogTitle>{t('editTransaction.title')}</DialogTitle>
           <DialogDescription>{t('editTransaction.description')}</DialogDescription>
@@ -181,7 +187,8 @@ export function EditTransactionDialog({
               value={kind}
               onValueChange={(value) => {
                 setKind(value as TransactionKind)
-                setSelectedCategory('')
+                setCategoryId(null)
+                setSubcategoryId(null)
               }}
               className='flex'
             >
@@ -211,43 +218,57 @@ export function EditTransactionDialog({
           <div className='grid gap-2'>
             <Label>{t('transactions.payee')}</Label>
             <PayeeCombobox
-              budgetFileId={activeFile?.id ?? transaction.budget_file ?? null}
+              budgetFileId={lists.budgetFileId ?? transaction.budget_file ?? null}
               value={payeeId}
               onChange={setPayeeId}
             />
           </div>
-          <div className='grid gap-2'>
-            <Label htmlFor='amount'>{t('addTransaction.amount')}</Label>
-            <Input
-              id='amount'
-              type='number'
-              placeholder='0.00'
-              step='0.01'
-              min='0'
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-            />
+          <div className='grid gap-4 sm:grid-cols-2'>
+            <div className='grid gap-2'>
+              <Label htmlFor='amount'>{t('addTransaction.amount')}</Label>
+              <Input
+                id='amount'
+                type='number'
+                placeholder='0.00'
+                step='0.01'
+                min='0'
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+              />
+            </div>
+            <div className='grid gap-2'>
+              <Label htmlFor='date'>{t('addTransaction.date')}</Label>
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    id='date'
+                    variant='outline'
+                    className={cn(
+                      'w-full justify-start text-left font-normal',
+                      !date && 'text-muted-foreground',
+                    )}
+                  >
+                    <CalendarIcon className='mr-2 h-4 w-4' />
+                    {date ? format(date, 'PPP') : <span>{t('addTransaction.pickDate')}</span>}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className='w-auto p-0'>
+                  <Calendar mode='single' selected={date} onSelect={setDate} />
+                </PopoverContent>
+              </Popover>
+            </div>
           </div>
           <div className='grid gap-2'>
-            <Label htmlFor='date'>{t('addTransaction.date')}</Label>
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button
-                  id='date'
-                  variant='outline'
-                  className={cn(
-                    'w-full justify-start text-left font-normal',
-                    !date && 'text-muted-foreground',
-                  )}
-                >
-                  <CalendarIcon className='mr-2 h-4 w-4' />
-                  {date ? format(date, 'PPP') : <span>{t('addTransaction.pickDate')}</span>}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className='w-auto p-0'>
-                <Calendar mode='single' selected={date} onSelect={setDate} />
-              </PopoverContent>
-            </Popover>
+            <Label htmlFor='account'>
+              {kind === 'income' ? t('dimensions.accountIncome') : t('dimensions.account')}
+            </Label>
+            <AccountSelect
+              id='account'
+              kind={kind}
+              accounts={lists.accounts}
+              value={accountId}
+              onChange={setAccountId}
+            />
           </div>
           <div className='flex items-center justify-between'>
             <Label htmlFor='split-mode-edit' className='cursor-pointer font-normal'>
@@ -257,36 +278,41 @@ export function EditTransactionDialog({
           </div>
           {splitMode ? (
             <SplitPostingsEditor
-              categories={filteredCategories}
+              categories={lists.categories}
+              subcategories={lists.subcategories}
               totalAmount={amount}
               splits={splits}
               onChange={setSplits}
             />
           ) : (
-            <div className='grid gap-2'>
-              <Label htmlFor='category'>{t('addTransaction.category')}</Label>
-              <Select value={selectedCategory} onValueChange={setSelectedCategory}>
-                <SelectTrigger id='category'>
-                  <SelectValue placeholder={t('addTransaction.categoryPlaceholder')} />
-                </SelectTrigger>
-                <SelectContent>
-                  {filteredCategories.length === 0 ? (
-                    <div className='p-2 text-sm text-center text-muted-foreground'>
-                      {kind === 'income'
-                        ? t('editTransaction.noIncomeCategories')
-                        : t('editTransaction.noExpenseCategories')}
-                    </div>
-                  ) : (
-                    filteredCategories.map((category) => (
-                      <SelectItem key={category.id} value={category.id.toString()}>
-                        {category.name}
-                      </SelectItem>
-                    ))
-                  )}
-                </SelectContent>
-              </Select>
-            </div>
+            <CategorySubcategoryFields
+              categories={lists.categories}
+              subcategories={lists.subcategories}
+              categoryId={categoryId}
+              subcategoryId={subcategoryId}
+              categoryEmptyText={
+                kind === 'income'
+                  ? t('editTransaction.noIncomeCategories')
+                  : t('editTransaction.noExpenseCategories')
+              }
+              onChange={(next) => {
+                setCategoryId(next.categoryId)
+                setSubcategoryId(next.subcategoryId)
+              }}
+            />
           )}
+          <div className='grid gap-2'>
+            <Label htmlFor='tags'>
+              {t('dimensions.tags')}{' '}
+              <span className='font-normal text-muted-foreground'>{t('dimensions.optional')}</span>
+            </Label>
+            <TagMultiSelect
+              id='tags'
+              budgetFileId={lists.budgetFileId ?? transaction.budget_file ?? null}
+              value={tagIds}
+              onChange={setTagIds}
+            />
+          </div>
         </div>
         <DialogFooter>
           <Button variant='outline' onClick={() => onOpenChange(false)}>

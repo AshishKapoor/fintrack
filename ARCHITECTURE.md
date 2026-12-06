@@ -69,9 +69,11 @@ Organization
       ├── Account                  (checking / savings / cash / credit / asset / liability, own currency_code)
       ├── CategoryGroup
       │    └── Category            (income / expense)
+      │         └── Subcategory    (optional second level, e.g. Food & Dining / Groceries)
       ├── Payee, Tag
-      ├── LedgerTransaction        (date, payee, memo, cleared, source_type)
-      │    └── LedgerPosting       (amount, and exactly one of account XOR category)
+      ├── LedgerTransaction        (date, payee, memo, cleared, source_type, tags)
+      │    └── LedgerPosting       (amount, and exactly one of account XOR category;
+      │                             a category leg may also carry a subcategory)
       ├── BudgetMonth              (year, month, envelope or traditional)
       │    └── EnvelopeAssignment  (assigned, carryover, goal)
       ├── ScheduledTransaction     (recurrence + a transaction template)
@@ -90,7 +92,41 @@ FxRate                             (date, currency, EUR-based rate - not tenant-
 `+10.00` against the Food category. A transfer is two *account* postings and no
 category, tied together by `transfer_group`.
 
-This is enforced in three places, which is worth knowing:
+### Subcategories, tags and the paying account
+
+These three are dimensions *on* the ledger, and none of them is allowed to
+weaken it:
+
+- **The account is the balancing posting.** There is no `account` column on a
+  transaction to drift out of sync with its postings: "paid from HDFC
+  Savings" *is* the `-amount` posting on HDFC Savings. The web app's
+  `buildSplitPostings` turns the account picker's value into that leg, one
+  account leg for however many category legs a split has.
+- **A subcategory refines a category leg** (`LedgerPosting.subcategory`, a
+  nullable FK to `Subcategory`). The posting keeps pointing at the parent
+  `Category`, so envelopes, budget alerts, rules, cash flow and the Sankey
+  never needed to learn about subcategories. `Subcategory` is a separate
+  two-level table rather than a parent pointer on `Category`, which also makes
+  a cycle impossible by construction. Not to be confused with
+  `CategoryGroup`, which groups categories on the budget screen.
+- **Tags belong to the transaction** (`LedgerTransactionTag`), never to one
+  posting, so a split hotel-and-dinner bill tagged for a trip keeps both of its
+  categories. The tag report's total is over the *union* of the selected
+  tags' transactions - each counted once - with per-tag rows alongside for
+  comparison (`overlap_amount` says by how much those rows double-count).
+
+The subcategory invariants are enforced the same layered way as the zero-sum
+rule below: the serializer rejects a subcategory on an account leg or under
+the wrong category with a 400; a check constraint
+(`ledger_posting_subcategory_needs_category`) forbids a subcategory without a
+category; and migration `0023`'s triggers reject a posting whose subcategory
+is not a child of its category, and refuse to move a subcategory that
+postings already use to another parent. `LedgerPosting.subcategory` is
+`PROTECT`, and the API's delete endpoints for categories and subcategories
+refuse (409) while postings reference them unless told where to move them -
+so no delete ever silently rewrites history.
+
+The zero-sum rule is enforced in three places, which is worth knowing:
 
 - `LedgerPosting` has a database `CheckConstraint`
   (`ledger_posting_exactly_one_target`) guaranteeing each posting references an
@@ -428,7 +464,12 @@ entire finance domain and backfills existing v1 rows into it, marking them with
 move (nullable `BudgetFile.organization`, backfilled); `0019`-`0021` are the
 contract half - and they are three migrations rather than one because Postgres
 refuses DDL on a table with pending deferred trigger events, so a backfill and
-an `ALTER`/`CREATE INDEX` on the same table cannot share a transaction. `0017`
+an `ALTER`/`CREATE INDEX` on the same table cannot share a transaction.
+`0022`-`0023` add subcategories: a new table, a nullable
+`LedgerPosting.subcategory` (every existing posting keeps NULL - nothing is
+rewritten) and the two BEFORE triggers described in "Subcategories, tags and
+the paying account"; `test_subcategory_migration.py` runs them against a
+seeded ledger in both directions. `0017`
 retires the flat models, carrying anything
 written through them *after* `0005` ran into the ledger as `legacy:<id>` -
 both stamps are checked, so a pre-`0005` row is not carried twice. `0018`
@@ -450,6 +491,9 @@ apps/api/pft/tests/
 ├── test_ledger_invariants.py zero-sum DB trigger, Hypothesis property tests
 ├── test_ledger_filtering.py  server-side search / ordering / pagination
 ├── test_tenant_isolation.py  user B cannot read or write user A's data
+├── test_subcategories_tags_accounts.py  subcategories, tags, account selection,
+│                             the dimension reports and register filters
+├── test_subcategory_migration.py  migrations 0022-0023 against a seeded ledger
 ├── test_organizations.py     workspaces, roles, invitations
 ├── test_audit_log.py         audit recording and manager-only access
 ├── test_auth_hardening.py    logout, token revocation, throttling

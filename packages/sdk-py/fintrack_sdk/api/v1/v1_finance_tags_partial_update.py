@@ -65,16 +65,22 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: PatchedTag | Unset = UNSET,
 ) -> Response[Tag]:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         id (str):
-        body (PatchedTag | Unset):
+        body (PatchedTag | Unset): `transaction_count` for the management screens' safe-delete
+            flows.
+
+            Read from a `usage_count` annotation when the viewset's queryset provides
+            one (one query for a whole page), and counted directly otherwise - a
+            create/update response has no annotation to read.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -102,16 +108,22 @@ def sync(
     client: AuthenticatedClient,
     body: PatchedTag | Unset = UNSET,
 ) -> Tag | None:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         id (str):
-        body (PatchedTag | Unset):
+        body (PatchedTag | Unset): `transaction_count` for the management screens' safe-delete
+            flows.
+
+            Read from a `usage_count` annotation when the viewset's queryset provides
+            one (one query for a whole page), and counted directly otherwise - a
+            create/update response has no annotation to read.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -134,16 +146,22 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: PatchedTag | Unset = UNSET,
 ) -> Response[Tag]:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         id (str):
-        body (PatchedTag | Unset):
+        body (PatchedTag | Unset): `transaction_count` for the management screens' safe-delete
+            flows.
+
+            Read from a `usage_count` annotation when the viewset's queryset provides
+            one (one query for a whole page), and counted directly otherwise - a
+            create/update response has no annotation to read.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -169,16 +187,22 @@ async def asyncio(
     client: AuthenticatedClient,
     body: PatchedTag | Unset = UNSET,
 ) -> Tag | None:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         id (str):
-        body (PatchedTag | Unset):
+        body (PatchedTag | Unset): `transaction_count` for the management screens' safe-delete
+            flows.
+
+            Read from a `usage_count` annotation when the viewset's queryset provides
+            one (one query for a whole page), and counted directly otherwise - a
+            create/update response has no annotation to read.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

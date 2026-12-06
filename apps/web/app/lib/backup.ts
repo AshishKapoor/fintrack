@@ -12,6 +12,10 @@ import {
   v1FinanceEnvelopeAssignmentsList,
   v1FinancePayeesCreate,
   v1FinancePayeesList,
+  v1FinanceSubcategoriesCreate,
+  v1FinanceSubcategoriesList,
+  v1FinanceTagsCreate,
+  v1FinanceTagsList,
   v1FinanceTransactionsCreate,
   v1FinanceTransactionsList,
 } from '@/client/gen/pft/v1/v1'
@@ -32,6 +36,14 @@ import { getOrCreateCurrentBudgetMonth, upsertEnvelopeAssignment } from '@/lib/l
 
 export const BACKUP_FORMAT_VERSION = 1
 
+/*
+ * Subcategories and tags were added to the archive without bumping the
+ * version: both arrays, `postings[].subcategory` and `transactions[].tags`
+ * are optional. An archive written before they existed restores exactly as
+ * it always did, and an older build reading a newer archive just ignores the
+ * extra keys - so no backup ever becomes unreadable.
+ */
+
 export interface BackupArchive {
   version: number
   created_at: string
@@ -51,13 +63,21 @@ export interface BackupArchive {
     is_archived?: boolean
   }[]
   payees: { id: number; name: string }[]
+  subcategories?: { id: number; category: number; name: string; is_archived?: boolean }[]
+  tags?: { id: number; name: string }[]
   transactions: {
     id: number
     transaction_date: string
     memo?: string
     payee?: number | null
     cleared?: boolean
-    postings: { account?: number | null; category?: number | null; amount: string }[]
+    tags?: number[]
+    postings: {
+      account?: number | null
+      category?: number | null
+      subcategory?: number | null
+      amount: string
+    }[]
   }[]
   budgets: { year: number; month: number; category: number; assigned_amount: string }[]
 }
@@ -69,16 +89,27 @@ export async function collectArchive(): Promise<BackupArchive> {
   // Every one of these walks `next` to the end. A backup that quietly stopped
   // at the first page would be the worst possible place for pagination to go
   // unnoticed: it restores cleanly and is simply missing most of the ledger.
-  const [groups, categories, accounts, payees, transactions, months, assignments] =
-    await Promise.all([
-      fetchAllPages((params) => v1FinanceCategoryGroupsList(params)),
-      fetchAllPages((params) => v1FinanceCategoriesList(params)),
-      fetchAllPages((params) => v1FinanceAccountsList(params)),
-      fetchAllPages((params) => v1FinancePayeesList(params)),
-      fetchAllPages((params) => v1FinanceTransactionsList(params)),
-      fetchAllPages((params) => v1FinanceBudgetMonthsList(params)),
-      fetchAllPages((params) => v1FinanceEnvelopeAssignmentsList(params)),
-    ])
+  const [
+    groups,
+    categories,
+    accounts,
+    payees,
+    transactions,
+    months,
+    assignments,
+    subcategories,
+    tags,
+  ] = await Promise.all([
+    fetchAllPages((params) => v1FinanceCategoryGroupsList(params)),
+    fetchAllPages((params) => v1FinanceCategoriesList(params)),
+    fetchAllPages((params) => v1FinanceAccountsList(params)),
+    fetchAllPages((params) => v1FinancePayeesList(params)),
+    fetchAllPages((params) => v1FinanceTransactionsList(params)),
+    fetchAllPages((params) => v1FinanceBudgetMonthsList(params)),
+    fetchAllPages((params) => v1FinanceEnvelopeAssignmentsList(params)),
+    fetchAllPages((params) => v1FinanceSubcategoriesList(params)),
+    fetchAllPages((params) => v1FinanceTagsList(params)),
+  ])
 
   const monthById = new Map(months.map((m) => [m.id, m]))
 
@@ -101,15 +132,24 @@ export async function collectArchive(): Promise<BackupArchive> {
       is_archived: a.is_archived,
     })),
     payees: payees.map((p) => ({ id: p.id, name: p.name })),
+    subcategories: subcategories.map((s) => ({
+      id: s.id,
+      category: s.category,
+      name: s.name,
+      is_archived: s.is_archived,
+    })),
+    tags: tags.map((tag) => ({ id: tag.id, name: tag.name })),
     transactions: transactions.map((t) => ({
       id: t.id,
       transaction_date: t.transaction_date,
       memo: t.memo,
       payee: t.payee,
       cleared: t.cleared,
+      tags: [...(t.tags ?? [])],
       postings: t.posting_lines.map((line) => ({
         account: line.account,
         category: line.category,
+        subcategory: line.subcategory ?? null,
         amount: line.amount,
       })),
     })),
@@ -246,6 +286,43 @@ export async function restoreArchive(archive: BackupArchive): Promise<RestoreRes
     }
   }
 
+  // Subcategories by (restored parent, name). Archives from before
+  // subcategories existed simply have none.
+  const subcategoryIdMap = new Map<number, number>()
+  const existingSubcategories = await fetchAllPages((params) =>
+    v1FinanceSubcategoriesList(params),
+  )
+  for (const subcategory of archive.subcategories ?? []) {
+    const parentId = categoryIdMap.get(subcategory.category)
+    if (!parentId) continue
+    const found = existingSubcategories.find(
+      (s) => s.category === parentId && s.name.toLowerCase() === subcategory.name.toLowerCase(),
+    )
+    if (found) {
+      subcategoryIdMap.set(subcategory.id, found.id)
+    } else {
+      const created = await v1FinanceSubcategoriesCreate({
+        category: parentId,
+        name: subcategory.name,
+        is_archived: subcategory.is_archived ?? false,
+      } as never)
+      subcategoryIdMap.set(subcategory.id, created.id)
+    }
+  }
+
+  // Tags by name (case-insensitively, as the API compares them).
+  const tagIdMap = new Map<number, number>()
+  const existingTags = await fetchAllPages((params) => v1FinanceTagsList(params))
+  for (const tag of archive.tags ?? []) {
+    const found = existingTags.find((t) => t.name.toLowerCase() === tag.name.toLowerCase())
+    if (found) {
+      tagIdMap.set(tag.id, found.id)
+    } else {
+      const created = await v1FinanceTagsCreate({ budget_file: budgetFileId, name: tag.name } as never)
+      tagIdMap.set(tag.id, created.id)
+    }
+  }
+
   // Transactions, deduplicated by match_key across restore runs.
   const existingKeys = new Set(
     (await fetchAllPages((params) => v1FinanceTransactionsList(params)))
@@ -267,9 +344,14 @@ export async function restoreArchive(archive: BackupArchive): Promise<RestoreRes
       payee: transaction.payee != null ? payeeIdMap.get(transaction.payee) : undefined,
       cleared: transaction.cleared ?? false,
       match_key: matchKey,
+      tags: (transaction.tags ?? [])
+        .map((tagId) => tagIdMap.get(tagId))
+        .filter((tagId): tagId is number => tagId !== undefined),
       postings: transaction.postings.map((posting, index) => ({
         account: posting.account != null ? accountIdMap.get(posting.account) : undefined,
         category: posting.category != null ? categoryIdMap.get(posting.category) : undefined,
+        subcategory:
+          posting.subcategory != null ? (subcategoryIdMap.get(posting.subcategory) ?? null) : null,
         amount: posting.amount,
         sort_order: index,
       })),

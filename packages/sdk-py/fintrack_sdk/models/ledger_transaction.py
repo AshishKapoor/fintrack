@@ -15,6 +15,7 @@ from ..types import UNSET, Unset
 if TYPE_CHECKING:
     from ..models.ledger_posting_read import LedgerPostingRead
     from ..models.ledger_posting_write import LedgerPostingWrite
+    from ..models.tag_summary import TagSummary
 
 
 T = TypeVar("T", bound="LedgerTransaction")
@@ -30,6 +31,7 @@ class LedgerTransaction:
         payee_name (str):
         postings (list[LedgerPostingWrite]):
         posting_lines (list[LedgerPostingRead]):
+        tag_details (list[TagSummary]):
         created_at (datetime.datetime):
         updated_at (datetime.datetime):
         payee (int | None | Unset):
@@ -53,6 +55,7 @@ class LedgerTransaction:
     payee_name: str
     postings: list[LedgerPostingWrite]
     posting_lines: list[LedgerPostingRead]
+    tag_details: list[TagSummary]
     created_at: datetime.datetime
     updated_at: datetime.datetime
     payee: int | None | Unset = UNSET
@@ -83,6 +86,11 @@ class LedgerTransaction:
         for posting_lines_item_data in self.posting_lines:
             posting_lines_item = posting_lines_item_data.to_dict()
             posting_lines.append(posting_lines_item)
+
+        tag_details = []
+        for tag_details_item_data in self.tag_details:
+            tag_details_item = tag_details_item_data.to_dict()
+            tag_details.append(tag_details_item)
 
         created_at = self.created_at.isoformat()
 
@@ -128,6 +136,7 @@ class LedgerTransaction:
                 "payee_name": payee_name,
                 "postings": postings,
                 "posting_lines": posting_lines,
+                "tag_details": tag_details,
                 "created_at": created_at,
                 "updated_at": updated_at,
             }
@@ -155,6 +164,7 @@ class LedgerTransaction:
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.ledger_posting_read import LedgerPostingRead
         from ..models.ledger_posting_write import LedgerPostingWrite
+        from ..models.tag_summary import TagSummary
 
         d = dict(src_dict)
         id = d.pop("id")
@@ -178,6 +188,13 @@ class LedgerTransaction:
             posting_lines_item = LedgerPostingRead.from_dict(posting_lines_item_data)
 
             posting_lines.append(posting_lines_item)
+
+        tag_details = []
+        _tag_details = d.pop("tag_details")
+        for tag_details_item_data in _tag_details:
+            tag_details_item = TagSummary.from_dict(tag_details_item_data)
+
+            tag_details.append(tag_details_item)
 
         created_at = datetime.datetime.fromisoformat(d.pop("created_at"))
 
@@ -233,6 +250,7 @@ class LedgerTransaction:
             payee_name=payee_name,
             postings=postings,
             posting_lines=posting_lines,
+            tag_details=tag_details,
             created_at=created_at,
             updated_at=updated_at,
             payee=payee,

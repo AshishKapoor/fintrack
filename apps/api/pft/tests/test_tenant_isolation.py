@@ -509,3 +509,194 @@ class BankSyncIsolationTests(TenantIsolationTestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         bob_linked.refresh_from_db()
         self.assertIsNone(bob_linked.account)
+
+
+class DimensionIsolationTests(TenantIsolationTestCase):
+    """Subcategories, tags and account selection across the tenant boundary.
+
+    Each of these introduced a new id the client can send (a subcategory on
+    a posting, a parent category for a subcategory, tag/account/category ids
+    in list and report filters) - exactly the shape every past isolation bug
+    here had (see ARCHITECTURE.md).
+    """
+
+    def setUp(self):
+        super().setUp()
+        from pft.models import Subcategory, Tag
+
+        self.alice_sub = Subcategory.objects.create(
+            category=self.alice.category, name="Alice only"
+        )
+        self.alice_tag = Tag.objects.create(
+            budget_file=self.alice.budget_file, name="Alice trip"
+        )
+        self.bob_sub = Subcategory.objects.create(
+            category=self.bob.category, name="Bob only"
+        )
+        tx = LedgerTransaction.objects.create(
+            budget_file=self.alice.budget_file,
+            transaction_date=date(2026, 3, 1),
+            memo="alice secret",
+        )
+        LedgerPosting.objects.create(
+            transaction=tx, account=self.alice.account, amount=Decimal("-9.00")
+        )
+        LedgerPosting.objects.create(
+            transaction=tx,
+            category=self.alice.category,
+            subcategory=self.alice_sub,
+            amount=Decimal("9.00"),
+        )
+        tx.tags.add(self.alice_tag)
+
+    def bob_posting_payload(self, **category_leg):
+        return {
+            "budget_file": self.bob.budget_file.id,
+            "transaction_date": "2026-03-10",
+            "postings": [
+                {"account": self.bob.account.id, "amount": "-5.00"},
+                {"amount": "5.00", **category_leg},
+            ],
+        }
+
+    def test_subcategory_lists_and_details_are_scoped(self):
+        listed = rows(self.client.get("/api/v1/finance/subcategories/"))
+        self.assertEqual([row["id"] for row in listed], [self.bob_sub.id])
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/finance/subcategories/{self.alice_sub.id}/"
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.delete(
+                f"/api/v1/finance/subcategories/{self.alice_sub.id}/"
+            ).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_cannot_create_a_subcategory_under_another_tenants_category(self):
+        response = self.client.post(
+            "/api/v1/finance/subcategories/",
+            {"category": self.alice.category.id, "name": "Trespass"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_cannot_move_own_subcategory_under_another_tenants_category(self):
+        response = self.client.patch(
+            f"/api/v1/finance/subcategories/{self.bob_sub.id}/",
+            {"category": self.alice.category.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.bob_sub.refresh_from_db()
+        self.assertEqual(self.bob_sub.category_id, self.bob.category.id)
+
+    def test_cannot_post_with_another_tenants_subcategory(self):
+        response = self.client.post(
+            "/api/v1/finance/transactions/",
+            self.bob_posting_payload(
+                category=self.bob.category.id, subcategory=self.alice_sub.id
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_cannot_tag_with_another_tenants_tag(self):
+        payload = self.bob_posting_payload(category=self.bob.category.id)
+        payload["tags"] = [self.alice_tag.id]
+        response = self.client.post(
+            "/api/v1/finance/transactions/", payload, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_tag_lists_are_scoped(self):
+        listed = rows(self.client.get("/api/v1/finance/tags/"))
+        self.assertNotIn(self.alice_tag.id, [row["id"] for row in listed])
+
+    def test_transaction_filters_never_reach_other_tenants(self):
+        for params in (
+            {"account": self.alice.account.id},
+            {"category": self.alice.category.id},
+            {"subcategory": self.alice_sub.id},
+            {"tags": self.alice_tag.id},
+        ):
+            with self.subTest(params=params):
+                response = self.client.get("/api/v1/finance/transactions/", params)
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(rows(response), [])
+
+    def test_report_filters_reject_other_tenants_ids(self):
+        for report_type, key, value in (
+            ("category_breakdown", "account_ids", self.alice.account.id),
+            ("category_breakdown", "category_ids", self.alice.category.id),
+            ("category_breakdown", "subcategory_ids", self.alice_sub.id),
+            ("tag_spending", "tag_ids", self.alice_tag.id),
+            ("account_summary", "account_ids", self.alice.account.id),
+            ("cash_flow", "tag_ids", self.alice_tag.id),
+        ):
+            with self.subTest(report_type=report_type, key=key):
+                response = self.client.post(
+                    "/api/v1/finance/reports/run/",
+                    {
+                        "budget_file": self.bob.budget_file.id,
+                        "report_type": report_type,
+                        "start_date": "2026-01-01",
+                        "end_date": "2026-12-31",
+                        key: [value],
+                    },
+                    format="json",
+                )
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_tag_report_on_own_file_never_includes_other_tenants_rows(self):
+        response = self.client.post(
+            "/api/v1/finance/reports/run/",
+            {
+                "budget_file": self.bob.budget_file.id,
+                "report_type": "tag_spending",
+                "start_date": "2026-01-01",
+                "end_date": "2026-12-31",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["tags"], [])
+        self.assertEqual(response.data["transactions"], [])
+
+    def test_viewer_cannot_create_or_delete_subcategories_or_tags(self):
+        from pft.models import Membership
+
+        Membership.objects.create(
+            organization=self.alice.budget_file.organization,
+            user=self.bob.user,
+            role="viewer",
+        )
+        read = self.client.get(f"/api/v1/finance/subcategories/{self.alice_sub.id}/")
+        self.assertEqual(read.status_code, status.HTTP_200_OK)
+
+        create = self.client.post(
+            "/api/v1/finance/subcategories/",
+            {"category": self.alice.category.id, "name": "Viewer"},
+            format="json",
+        )
+        self.assertEqual(create.status_code, status.HTTP_400_BAD_REQUEST)
+        for url in (
+            f"/api/v1/finance/subcategories/{self.alice_sub.id}/?detach=true",
+            f"/api/v1/finance/tags/{self.alice_tag.id}/",
+            f"/api/v1/finance/categories/{self.alice.category.id}/",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(
+                    self.client.delete(url).status_code, status.HTTP_403_FORBIDDEN
+                )
+
+    def test_category_reassign_target_must_be_in_the_same_file(self):
+        response = self.client.delete(
+            f"/api/v1/finance/categories/{self.bob.category.id}/"
+            f"?reassign_to={self.alice.category.id}"
+        )
+        # Bob's category is unused, so it would delete - but the target is
+        # validated first and must be refused rather than ignored.
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

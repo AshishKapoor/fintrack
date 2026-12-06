@@ -29,6 +29,9 @@ class PatchedSavedReport:
             * `cash_flow_sankey` - Cash Flow Sankey
             * `subscriptions` - Subscriptions
             * `debt_payoff` - Debt Payoff
+            * `category_breakdown` - Category Breakdown
+            * `tag_spending` - Tag Spending
+            * `account_summary` - Account Summary
         definition (Any | Unset):
         pinned (bool | Unset):
         created_at (datetime.datetime | Unset):

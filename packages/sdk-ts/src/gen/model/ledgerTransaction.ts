@@ -8,6 +8,7 @@
 import type { LedgerPostingRead } from './ledgerPostingRead';
 import type { LedgerPostingWrite } from './ledgerPostingWrite';
 import type { SourceTypeEnum } from './sourceTypeEnum';
+import type { TagSummary } from './tagSummary';
 
 export interface LedgerTransaction {
   readonly id: number;
@@ -27,6 +28,7 @@ export interface LedgerTransaction {
   postings: LedgerPostingWrite[];
   readonly posting_lines: readonly LedgerPostingRead[];
   tags?: number[];
+  readonly tag_details: readonly TagSummary[];
   readonly created_at: string;
   readonly updated_at: string;
 }

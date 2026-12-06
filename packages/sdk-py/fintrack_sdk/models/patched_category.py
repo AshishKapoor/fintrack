@@ -16,18 +16,24 @@ T = TypeVar("T", bound="PatchedCategory")
 
 @_attrs_define
 class PatchedCategory:
-    """
-    Attributes:
-        id (int | Unset):
-        budget_file (int | Unset):
-        group (int | None | Unset):
-        name (str | Unset):
-        kind (KindEnum | Unset): * `income` - Income
-            * `expense` - Expense
-        is_archived (bool | Unset):
-        notes_md (str | Unset):
-        created_at (datetime.datetime | Unset):
-        updated_at (datetime.datetime | Unset):
+    """`transaction_count` for the management screens' safe-delete flows.
+
+    Read from a `usage_count` annotation when the viewset's queryset provides
+    one (one query for a whole page), and counted directly otherwise - a
+    create/update response has no annotation to read.
+
+        Attributes:
+            id (int | Unset):
+            budget_file (int | Unset):
+            group (int | None | Unset):
+            name (str | Unset):
+            kind (KindEnum | Unset): * `income` - Income
+                * `expense` - Expense
+            is_archived (bool | Unset):
+            notes_md (str | Unset):
+            transaction_count (int | Unset):
+            created_at (datetime.datetime | Unset):
+            updated_at (datetime.datetime | Unset):
     """
 
     id: int | Unset = UNSET
@@ -37,6 +43,7 @@ class PatchedCategory:
     kind: KindEnum | Unset = UNSET
     is_archived: bool | Unset = UNSET
     notes_md: str | Unset = UNSET
+    transaction_count: int | Unset = UNSET
     created_at: datetime.datetime | Unset = UNSET
     updated_at: datetime.datetime | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -61,6 +68,8 @@ class PatchedCategory:
         is_archived = self.is_archived
 
         notes_md = self.notes_md
+
+        transaction_count = self.transaction_count
 
         created_at: str | Unset = UNSET
         if not isinstance(self.created_at, Unset):
@@ -87,6 +96,8 @@ class PatchedCategory:
             field_dict["is_archived"] = is_archived
         if notes_md is not UNSET:
             field_dict["notes_md"] = notes_md
+        if transaction_count is not UNSET:
+            field_dict["transaction_count"] = transaction_count
         if created_at is not UNSET:
             field_dict["created_at"] = created_at
         if updated_at is not UNSET:
@@ -123,6 +134,8 @@ class PatchedCategory:
 
         notes_md = d.pop("notes_md", UNSET)
 
+        transaction_count = d.pop("transaction_count", UNSET)
+
         _created_at = d.pop("created_at", UNSET)
         created_at: datetime.datetime | Unset
         if isinstance(_created_at, Unset):
@@ -145,6 +158,7 @@ class PatchedCategory:
             kind=kind,
             is_archived=is_archived,
             notes_md=notes_md,
+            transaction_count=transaction_count,
             created_at=created_at,
             updated_at=updated_at,
         )

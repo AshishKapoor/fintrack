@@ -55,6 +55,7 @@ from .paginated_payee_list import PaginatedPayeeList
 from .paginated_saved_report_list import PaginatedSavedReportList
 from .paginated_savings_goal_list import PaginatedSavingsGoalList
 from .paginated_scheduled_transaction_list import PaginatedScheduledTransactionList
+from .paginated_subcategory_list import PaginatedSubcategoryList
 from .paginated_sync_connection_account_list import PaginatedSyncConnectionAccountList
 from .paginated_sync_connection_list import PaginatedSyncConnectionList
 from .paginated_tag_list import PaginatedTagList
@@ -76,6 +77,7 @@ from .patched_payee import PatchedPayee
 from .patched_saved_report import PatchedSavedReport
 from .patched_savings_goal import PatchedSavingsGoal
 from .patched_scheduled_transaction import PatchedScheduledTransaction
+from .patched_subcategory import PatchedSubcategory
 from .patched_sync_connection import PatchedSyncConnection
 from .patched_tag import PatchedTag
 from .patched_transaction_rule import PatchedTransactionRule
@@ -87,18 +89,22 @@ from .saved_report import SavedReport
 from .savings_goal import SavingsGoal
 from .scheduled_transaction import ScheduledTransaction
 from .source_type_enum import SourceTypeEnum
+from .subcategory import Subcategory
 from .suggested_category import SuggestedCategory
 from .sync_connection import SyncConnection
 from .sync_connection_account import SyncConnectionAccount
 from .sync_connection_provider_enum import SyncConnectionProviderEnum
 from .sync_connection_status_enum import SyncConnectionStatusEnum
 from .tag import Tag
+from .tag_summary import TagSummary
 from .token_obtain_pair import TokenObtainPair
 from .token_refresh import TokenRefresh
 from .transaction_rule import TransactionRule
 from .type_enum import TypeEnum
 from .user_profile import UserProfile
 from .user_registration import UserRegistration
+from .v1_finance_transactions_list_tags_match import V1FinanceTransactionsListTagsMatch
+from .v1_finance_transactions_list_type import V1FinanceTransactionsListType
 
 __all__ = (
     "AICategorizationSettings",
@@ -154,6 +160,7 @@ __all__ = (
     "PaginatedSavedReportList",
     "PaginatedSavingsGoalList",
     "PaginatedScheduledTransactionList",
+    "PaginatedSubcategoryList",
     "PaginatedSyncConnectionAccountList",
     "PaginatedSyncConnectionList",
     "PaginatedTagList",
@@ -175,6 +182,7 @@ __all__ = (
     "PatchedSavedReport",
     "PatchedSavingsGoal",
     "PatchedScheduledTransaction",
+    "PatchedSubcategory",
     "PatchedSyncConnection",
     "PatchedTag",
     "PatchedTransactionRule",
@@ -186,16 +194,20 @@ __all__ = (
     "SavingsGoal",
     "ScheduledTransaction",
     "SourceTypeEnum",
+    "Subcategory",
     "SuggestedCategory",
     "SyncConnection",
     "SyncConnectionAccount",
     "SyncConnectionProviderEnum",
     "SyncConnectionStatusEnum",
     "Tag",
+    "TagSummary",
     "TokenObtainPair",
     "TokenRefresh",
     "TransactionRule",
     "TypeEnum",
     "UserProfile",
     "UserRegistration",
+    "V1FinanceTransactionsListTagsMatch",
+    "V1FinanceTransactionsListType",
 )

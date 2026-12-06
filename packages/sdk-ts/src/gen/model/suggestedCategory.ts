@@ -18,4 +18,7 @@ export interface SuggestedCategory {
   category_name: string;
   /** @nullable */
   source: string | null;
+  /** @nullable */
+  subcategory?: number | null;
+  subcategory_name?: string;
 }

@@ -3,6 +3,15 @@
 import type { LedgerTransaction } from '@/client/gen/pft/ledgerTransaction'
 import { useV1FinanceTransactionsList } from '@/client/gen/pft/v1/v1'
 import { displayFields } from '@/lib/ledger'
+import { SearchableSelect } from '@/components/searchable-select'
+import { TagChips, TagMultiSelect } from '@/components/tag-multi-select'
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control'
+import { useAllAccounts, useAllCategories, useAllSubcategories } from '@/lib/finance-lists'
+import {
+  idsFromParam,
+  subcategoriesFor,
+  transactionFilterParams,
+} from '@/lib/transaction-dimensions'
 import { AddTransactionDialog } from '@/components/add-transaction-dialog'
 import { AddTransferDialog } from '@/components/add-transfer-dialog'
 import { DeleteTransactionAlert } from '@/components/delete-transaction-alert'
@@ -44,6 +53,7 @@ import { formatDateForApi } from '@/lib/date'
 import { downloadFile, serializeExport } from '@/lib/export'
 import { cn } from '@/lib/utils'
 import { format } from 'date-fns'
+import type { DateRange } from 'react-day-picker'
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -57,6 +67,7 @@ import {
   Search,
   Trash,
   Upload,
+  X,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
@@ -91,7 +102,31 @@ export default function TransactionsPage() {
   const [showDeleteAlert, setShowDeleteAlert] = useState(false)
   const [selectedTransaction, setSelectedTransaction] = useState<LedgerTransaction | null>(null)
   const [inlineEditId, setInlineEditId] = useState<number | null>(null)
-  const [date, setDate] = useState<Date | undefined>(undefined)
+  // Dimension filters start from the URL, so the tags page, the accounts
+  // page and the reports can link straight to a filtered register
+  // (/transactions?tags=3, ?account=2, ?category=5&start_date=...).
+  const [dateRange, setDateRange] = useState<DateRange | undefined>(() => {
+    const from = searchParams.get('start_date')
+    const to = searchParams.get('end_date')
+    if (!from && !to) return undefined
+    return {
+      from: from ? new Date(`${from}T00:00:00`) : undefined,
+      to: to ? new Date(`${to}T00:00:00`) : undefined,
+    }
+  })
+  const [accountFilter, setAccountFilter] = useState<number | null>(
+    () => idsFromParam(searchParams.get('account'))[0] ?? null,
+  )
+  const [categoryFilter, setCategoryFilter] = useState<number | null>(
+    () => idsFromParam(searchParams.get('category'))[0] ?? null,
+  )
+  const [subcategoryFilter, setSubcategoryFilter] = useState<number | null>(
+    () => idsFromParam(searchParams.get('subcategory'))[0] ?? null,
+  )
+  const [tagFilter, setTagFilter] = useState<number[]>(() => idsFromParam(searchParams.get('tags')))
+  const [tagsMatch, setTagsMatch] = useState<'any' | 'all'>(() =>
+    searchParams.get('tags_match') === 'all' ? 'all' : 'any',
+  )
   const [searchQuery, setSearchQuery] = useState('')
   const [transactionType, setTransactionType] = useState<'all' | 'income' | 'expense'>('all')
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'highest' | 'lowest'>('newest')
@@ -126,12 +161,40 @@ export default function TransactionsPage() {
     return () => clearTimeout(timer)
   }, [searchQuery])
 
-  const isFiltering = Boolean(debouncedSearch || transactionType !== 'all' || date)
+  const { data: allAccounts } = useAllAccounts()
+  const { data: allCategories } = useAllCategories()
+  const { data: allSubcategories } = useAllSubcategories()
+
+  const dimensionParams = transactionFilterParams({
+    accountId: accountFilter,
+    categoryId: categoryFilter,
+    subcategoryId: subcategoryFilter,
+    tagIds: tagFilter,
+    tagsMatch,
+    startDate: dateRange?.from ? formatDateForApi(dateRange.from) : null,
+    // A range with only a start is that one day, as the single-date
+    // filter this replaced always was.
+    endDate: dateRange?.to
+      ? formatDateForApi(dateRange.to)
+      : dateRange?.from
+        ? formatDateForApi(dateRange.from)
+        : null,
+  })
+  const hasDimensionFilters = Object.keys(dimensionParams).length > 0
+  const isFiltering = Boolean(debouncedSearch || transactionType !== 'all' || hasDimensionFilters)
+  const clearDimensionFilters = () => {
+    setAccountFilter(null)
+    setCategoryFilter(null)
+    setSubcategoryFilter(null)
+    setTagFilter([])
+    setTagsMatch('any')
+    setDateRange(undefined)
+  }
 
   // Any filter change invalidates the current page number. Adjusting state
   // during render (with a tracked previous value) is React's sanctioned
   // alternative to a setState-in-effect cascade.
-  const filterKey = `${debouncedSearch}|${transactionType}|${sortOrder}|${date?.toISOString() ?? ''}`
+  const filterKey = `${debouncedSearch}|${transactionType}|${sortOrder}|${JSON.stringify(dimensionParams)}`
   const [previousFilterKey, setPreviousFilterKey] = useState(filterKey)
   if (filterKey !== previousFilterKey) {
     setPreviousFilterKey(filterKey)
@@ -146,12 +209,10 @@ export default function TransactionsPage() {
   } = useV1FinanceTransactionsList({
     page: currentPage,
     ...(debouncedSearch ? { search: debouncedSearch } : {}),
-    // These are querystring filters the endpoint supports beyond the generated
-    // params type (type / date range); the SDK passes unknown params through.
-    ...(transactionType !== 'all' ? ({ type: transactionType } as object) : {}),
-    ...(date
-      ? ({ start_date: formatDateForApi(date), end_date: formatDateForApi(date) } as object)
-      : {}),
+    ...(transactionType !== 'all' ? { type: transactionType } : {}),
+    // account / category / subcategory / tags / date range - applied by the
+    // API across the whole ledger, so paging and ordering stay correct.
+    ...dimensionParams,
     ordering: ORDERING[sortOrder],
   })
 
@@ -200,7 +261,11 @@ export default function TransactionsPage() {
         id: transaction.id,
         date: transaction.transaction_date,
         title: display.title,
+        payee: display.payeeName,
         category: display.categoryName || 'Uncategorized',
+        subcategory: display.subcategoryName,
+        account: display.accountName,
+        tags: display.tagNames.join(', '),
         type: display.kind,
         amount: display.amount.toFixed(2),
       }
@@ -278,13 +343,26 @@ export default function TransactionsPage() {
           </DropdownMenu>
           <Popover>
             <PopoverTrigger asChild>
-              <Button variant='outline' className='min-w-0 flex-1 justify-start gap-1 sm:w-[180px] sm:flex-none'>
-                <CalendarIcon className='h-4 w-4' />
-                {date ? format(date, 'MMM dd, yyyy') : t('transactionsPage.selectDate')}
+              <Button
+                variant='outline'
+                aria-label={t('transactionsPage.dateRange')}
+                className='min-w-0 flex-1 justify-start gap-1 sm:w-[220px] sm:flex-none'
+              >
+                <CalendarIcon className='h-4 w-4 shrink-0' />
+                <span className='truncate'>
+                  {dateRange?.from
+                    ? dateRange.to && dateRange.to.getTime() !== dateRange.from.getTime()
+                      ? t('transactionsPage.dateRangeValue', {
+                          from: format(dateRange.from, 'dd MMM yy'),
+                          to: format(dateRange.to, 'dd MMM yy'),
+                        })
+                      : format(dateRange.from, 'MMM dd, yyyy')
+                    : t('transactionsPage.selectDate')}
+                </span>
               </Button>
             </PopoverTrigger>
-            <PopoverContent className='w-auto p-0'>
-              <Calendar mode='single' selected={date} onSelect={setDate} />
+            <PopoverContent className='w-auto p-0' align='start'>
+              <Calendar mode='range' selected={dateRange} onSelect={setDateRange} />
             </PopoverContent>
           </Popover>
         </div>
@@ -322,6 +400,86 @@ export default function TransactionsPage() {
         </div>
       </div>
 
+      <div
+        className='grid gap-2 sm:grid-cols-2 lg:grid-cols-4'
+        role='group'
+        aria-label={t('transactionsPage.dimensionFilters')}
+      >
+        <SearchableSelect
+          value={accountFilter}
+          onChange={setAccountFilter}
+          ariaLabel={t('transactionsPage.filterAccount')}
+          placeholder={t('transactionsPage.allAccounts')}
+          clearLabel={t('transactionsPage.allAccounts')}
+          options={(allAccounts ?? []).map((account) => ({
+            value: account.id,
+            label: account.name,
+            description: account.is_archived ? t('dimensions.archived') : account.currency_code,
+          }))}
+        />
+        <SearchableSelect
+          value={categoryFilter}
+          onChange={(next) => {
+            setCategoryFilter(next)
+            setSubcategoryFilter(null)
+          }}
+          ariaLabel={t('transactionsPage.filterCategory')}
+          placeholder={t('transactionsPage.allCategories')}
+          clearLabel={t('transactionsPage.allCategories')}
+          options={(allCategories ?? []).map((category) => ({
+            value: category.id,
+            label: category.name,
+            description:
+              category.kind === 'income' ? t('addTransaction.income') : t('addTransaction.expense'),
+          }))}
+        />
+        <SearchableSelect
+          value={subcategoryFilter}
+          onChange={setSubcategoryFilter}
+          disabled={!categoryFilter}
+          ariaLabel={t('transactionsPage.filterSubcategory')}
+          placeholder={
+            categoryFilter
+              ? t('transactionsPage.allSubcategories')
+              : t('dimensions.subcategoryPickCategoryFirst')
+          }
+          clearLabel={t('transactionsPage.allSubcategories')}
+          options={subcategoriesFor(allSubcategories, categoryFilter, subcategoryFilter).map(
+            (sub) => ({ value: sub.id, label: sub.name }),
+          )}
+        />
+        <TagMultiSelect
+          budgetFileId={null}
+          allowCreate={false}
+          value={tagFilter}
+          onChange={setTagFilter}
+        />
+        {(tagFilter.length > 1 || hasDimensionFilters) && (
+          <div className='flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-4'>
+            {tagFilter.length > 1 && (
+              <SegmentedControl
+                aria-label={t('transactionsPage.tagsMatch')}
+                value={tagsMatch}
+                onValueChange={(value) => setTagsMatch(value as 'any' | 'all')}
+              >
+                <SegmentedControlItem value='any'>
+                  {t('transactionsPage.tagsMatchAny')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value='all'>
+                  {t('transactionsPage.tagsMatchAll')}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            )}
+            {hasDimensionFilters && (
+              <Button variant='ghost' size='sm' onClick={clearDimensionFilters}>
+                <X className='mr-1 h-4 w-4' />
+                {t('transactionsPage.clearFilters')}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className='rounded-md border'>
         <Table>
           <TableHeader>
@@ -329,6 +487,8 @@ export default function TransactionsPage() {
               <TableHead>{t('transactionsPage.date')}</TableHead>
               <TableHead>{t('transactionsPage.titleColumn')}</TableHead>
               <TableHead>{t('transactionsPage.category')}</TableHead>
+              <TableHead>{t('transactionsPage.account')}</TableHead>
+              <TableHead>{t('transactionsPage.tags')}</TableHead>
               <TableHead className='text-left'>{t('transactionsPage.amount')}</TableHead>
               <TableHead className='w-[80px]'>{t('transactionsPage.actions')}</TableHead>
             </TableRow>
@@ -337,13 +497,13 @@ export default function TransactionsPage() {
             <InlineTransactionRow onDone={() => void refreshTransactions()} />
             {isLoadingTransactions ? (
               <TableRow>
-                <TableCell colSpan={5} className='text-center'>
+                <TableCell colSpan={7} className='text-center'>
                   <AnimateSpinner size={14} />
                 </TableCell>
               </TableRow>
             ) : filteredTransactions?.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className='text-center'>
+                <TableCell colSpan={7} className='text-center'>
                   {hasNoTransactionsAtAll ? (
                     <EmptyPlaceholder
                       icon={<CircleDollarSign className='w-12 h-12' />}
@@ -384,6 +544,12 @@ export default function TransactionsPage() {
                   : display.isSplit
                     ? t('transactions.splitCount', { count: display.categoryCount })
                     : display.categoryName || t('transactions.uncategorized')
+                const accountLabel = isTransfer
+                  ? transaction.posting_lines
+                      .filter((line) => line.account !== null)
+                      .map((line) => line.account_name || '')
+                      .join(' → ')
+                  : display.accountName
 
                 const canEditInline = !isTransfer && !display.isSplit
                 const openEdit = () => {
@@ -414,13 +580,31 @@ export default function TransactionsPage() {
                     <TableCell>
                       {format(new Date(transaction.transaction_date), 'dd MMM yyyy')}
                     </TableCell>
-                    <TableCell>{display.title}</TableCell>
+                    <TableCell>
+                      <div className='flex flex-col'>
+                        <span>{display.title}</span>
+                        {display.payeeName && display.payeeName !== display.title && (
+                          <span className='text-xs text-muted-foreground'>{display.payeeName}</span>
+                        )}
+                      </div>
+                    </TableCell>
                     <TableCell>
                       {display.isSplit ? (
                         <span className='text-muted-foreground'>{categoryLabel}</span>
                       ) : (
-                        categoryLabel
+                        <div className='flex flex-col'>
+                          <span>{categoryLabel}</span>
+                          {display.subcategoryName && (
+                            <span className='text-xs text-muted-foreground'>
+                              {display.subcategoryName}
+                            </span>
+                          )}
+                        </div>
                       )}
+                    </TableCell>
+                    <TableCell className='text-sm'>{accountLabel}</TableCell>
+                    <TableCell>
+                      <TagChips names={display.tagNames} className='max-w-48' />
                     </TableCell>
                     <TableCell>
                       <div className='flex items-center gap-2'>

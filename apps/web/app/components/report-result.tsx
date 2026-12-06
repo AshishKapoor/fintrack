@@ -1,3 +1,11 @@
+import {
+  AccountSummaryView,
+  CategoryBreakdownView,
+  TagSpendingView,
+  type AccountSummaryResult,
+  type CategoryBreakdownResult,
+  type TagSpendingResult,
+} from '@/components/dimension-report-result'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { formatCurrency, useCurrency } from '@/context/currency-context'
 import { cn } from '@/lib/utils'
@@ -57,6 +65,18 @@ export function ReportResult({ result }: { result: ReportResultData }) {
         </Table>
       </div>
     )
+  }
+
+  if (result.type === 'category_breakdown') {
+    return <CategoryBreakdownView result={result as unknown as CategoryBreakdownResult} />
+  }
+
+  if (result.type === 'tag_spending') {
+    return <TagSpendingView result={result as unknown as TagSpendingResult} />
+  }
+
+  if (result.type === 'account_summary') {
+    return <AccountSummaryView result={result as unknown as AccountSummaryResult} />
   }
 
   if (result.type === 'cash_flow') {

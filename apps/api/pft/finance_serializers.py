@@ -3,6 +3,8 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import transaction
 from django.utils.translation import gettext_lazy as _
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .models import (
@@ -24,6 +26,7 @@ from .models import (
     SavedReport,
     SavingsGoal,
     ScheduledTransaction,
+    Subcategory,
     SyncConnection,
     SyncConnectionAccount,
     Tag,
@@ -286,7 +289,37 @@ class CategoryGroupSerializer(serializers.ModelSerializer, UserOwnedBudgetFileMi
         return value
 
 
-class CategorySerializer(serializers.ModelSerializer, UserOwnedBudgetFileMixin):
+class _UsageCountMixin:
+    """`transaction_count` for the management screens' safe-delete flows.
+
+    Read from a `usage_count` annotation when the viewset's queryset provides
+    one (one query for a whole page), and counted directly otherwise - a
+    create/update response has no annotation to read.
+    """
+
+    usage_relation = "ledger_postings"
+
+    @extend_schema_field(OpenApiTypes.INT)
+    def get_transaction_count(self, obj):
+        annotated = getattr(obj, "usage_count", None)
+        if annotated is not None:
+            return annotated
+        if obj.pk is None:
+            return 0
+        related = getattr(obj, self.usage_relation)
+        if self.usage_relation == "ledger_postings":
+            return related.values("transaction").distinct().count()
+        return related.count()
+
+
+class CategorySerializer(
+    _UsageCountMixin, serializers.ModelSerializer, UserOwnedBudgetFileMixin
+):
+    # How many ledger transactions have a leg in this category - lets the
+    # categories screen explain why a delete needs a reassignment target
+    # instead of failing opaquely (CategoryViewSet.destroy).
+    transaction_count = serializers.SerializerMethodField()
+
     class Meta:
         model = Category
         fields = [
@@ -297,10 +330,11 @@ class CategorySerializer(serializers.ModelSerializer, UserOwnedBudgetFileMixin):
             "kind",
             "is_archived",
             "notes_md",
+            "transaction_count",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["created_at", "updated_at"]
+        read_only_fields = ["created_at", "updated_at", "transaction_count"]
 
     def validate(self, attrs):
         budget_file = attrs.get("budget_file") or getattr(
@@ -317,6 +351,112 @@ class CategorySerializer(serializers.ModelSerializer, UserOwnedBudgetFileMixin):
                 "Category group must belong to same budget file."
             )
 
+        # A category cannot hop budget files: its postings and subcategories
+        # would be left pointing across a tenant boundary.
+        if (
+            self.instance is not None
+            and "budget_file" in attrs
+            and attrs["budget_file"].id != self.instance.budget_file_id
+        ):
+            raise serializers.ValidationError(
+                {"budget_file": _("A category cannot move to another budget file.")}
+            )
+
+        return attrs
+
+
+class SubcategorySerializer(
+    _UsageCountMixin, serializers.ModelSerializer, UserOwnedBudgetFileMixin
+):
+    """A child of exactly one Category, in that category's budget file.
+
+    `budget_file` is read-only and always taken from `category` (see
+    Subcategory.save), so there is no way to ask for a subcategory whose
+    parent lives in another workspace - the only id a caller supplies is the
+    category's, and that is ownership-checked below.
+    """
+
+    category_name = serializers.CharField(source="category.name", read_only=True)
+    kind = serializers.CharField(source="category.kind", read_only=True)
+    transaction_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Subcategory
+        fields = [
+            "id",
+            "budget_file",
+            "category",
+            "category_name",
+            "kind",
+            "name",
+            "is_archived",
+            "sort_order",
+            "transaction_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "budget_file",
+            "category_name",
+            "kind",
+            "transaction_count",
+            "created_at",
+            "updated_at",
+        ]
+        # The case-insensitive uniqueness is checked in validate() with a
+        # readable message; the database constraint backs it up.
+        validators = []
+
+    def validate_name(self, value):
+        value = (value or "").strip()
+        if not value:
+            raise serializers.ValidationError(_("Name is required."))
+        return value
+
+    def validate_category(self, value):
+        self._validate_budget_file_owner(value.budget_file)
+        return value
+
+    def validate(self, attrs):
+        category = attrs.get("category") or getattr(self.instance, "category", None)
+        if category is None:
+            raise serializers.ValidationError({"category": _("Category is required.")})
+
+        if (
+            self.instance is not None
+            and "category" in attrs
+            and attrs["category"].id != self.instance.category_id
+        ):
+            # Moving a subcategory that is already on postings would re-file
+            # those postings under a different parent category - rewriting
+            # history. Allowed only while it is unused (and the database
+            # trigger from migration 0023 enforces the same rule).
+            if self.instance.ledger_postings.exists():
+                raise serializers.ValidationError(
+                    {
+                        "category": _(
+                            "This subcategory is already used by transactions and "
+                            "cannot move to another category."
+                        )
+                    }
+                )
+            if attrs["category"].budget_file_id != self.instance.budget_file_id:
+                raise serializers.ValidationError(
+                    {"category": _("Category must belong to the same budget file.")}
+                )
+
+        name = attrs.get("name") or getattr(self.instance, "name", "")
+        duplicate = Subcategory.objects.filter(
+            category=category, name__iexact=name
+        ).exclude(pk=getattr(self.instance, "pk", None))
+        if duplicate.exists():
+            raise serializers.ValidationError(
+                {
+                    "name": _(
+                        "A subcategory with this name already exists in this category."
+                    )
+                }
+            )
         return attrs
 
 
@@ -351,29 +491,96 @@ class SuggestedCategorySerializer(serializers.Serializer):
     # schema-build time - not worth fighting for a field with no request-side
     # validation need anyway.
     source = serializers.CharField(allow_null=True)
+    # The payee's most-used subcategory *within* the suggested category (null
+    # when it has none) - quick-add fills both pickers from one round trip.
+    subcategory = serializers.IntegerField(allow_null=True, required=False)
+    subcategory_name = serializers.CharField(allow_blank=True, required=False)
 
 
-class TagSerializer(serializers.ModelSerializer, UserOwnedBudgetFileMixin):
+class TagSerializer(
+    _UsageCountMixin, serializers.ModelSerializer, UserOwnedBudgetFileMixin
+):
+    usage_relation = "transaction_links"
+    # Tagged transactions - shown on the tags screen and in the delete
+    # confirmation (deleting a tag only removes the label; no money moves).
+    transaction_count = serializers.SerializerMethodField()
+
     class Meta:
         model = Tag
-        fields = ["id", "budget_file", "name", "created_at", "updated_at"]
-        read_only_fields = ["created_at", "updated_at"]
+        fields = [
+            "id",
+            "budget_file",
+            "name",
+            "transaction_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["created_at", "updated_at", "transaction_count"]
+        # Case-insensitive uniqueness is checked in validate(); the
+        # (budget_file, name) database constraint still backs up exact dupes.
+        validators = []
 
     def validate_budget_file(self, value):
         self._validate_budget_file_owner(value)
         return value
 
+    def validate(self, attrs):
+        name = (attrs.get("name") or getattr(self.instance, "name", "")).strip()
+        if not name:
+            raise serializers.ValidationError({"name": _("Name is required.")})
+        attrs["name"] = name
+        budget_file = attrs.get("budget_file") or getattr(
+            self.instance, "budget_file", None
+        )
+        if (
+            self.instance is not None
+            and "budget_file" in attrs
+            and attrs["budget_file"].id != self.instance.budget_file_id
+        ):
+            raise serializers.ValidationError(
+                {"budget_file": _("A tag cannot move to another budget file.")}
+            )
+        if budget_file is not None:
+            duplicate = Tag.objects.filter(
+                budget_file=budget_file, name__iexact=name
+            ).exclude(pk=getattr(self.instance, "pk", None))
+            if duplicate.exists():
+                raise serializers.ValidationError(
+                    {"name": _("A tag with this name already exists.")}
+                )
+        return attrs
+
+
+class TagSummarySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Tag
+        fields = ["id", "name"]
+        read_only_fields = fields
+
 
 class LedgerPostingWriteSerializer(serializers.ModelSerializer):
     class Meta:
         model = LedgerPosting
-        fields = ["id", "account", "category", "amount", "memo", "sort_order"]
+        fields = [
+            "id",
+            "account",
+            "category",
+            "subcategory",
+            "amount",
+            "memo",
+            "sort_order",
+        ]
         read_only_fields = ["id"]
 
 
 class LedgerPostingReadSerializer(serializers.ModelSerializer):
     account_name = serializers.CharField(source="account.name", read_only=True)
+    account_type = serializers.CharField(source="account.type", read_only=True)
+    account_currency_code = serializers.CharField(
+        source="account.effective_currency_code", read_only=True
+    )
     category_name = serializers.CharField(source="category.name", read_only=True)
+    subcategory_name = serializers.CharField(source="subcategory.name", read_only=True)
 
     class Meta:
         model = LedgerPosting
@@ -381,8 +588,12 @@ class LedgerPostingReadSerializer(serializers.ModelSerializer):
             "id",
             "account",
             "account_name",
+            "account_type",
+            "account_currency_code",
             "category",
             "category_name",
+            "subcategory",
+            "subcategory_name",
             "amount",
             "memo",
             "sort_order",
@@ -403,6 +614,9 @@ class LedgerTransactionSerializer(
     tags = serializers.PrimaryKeyRelatedField(
         queryset=Tag.objects.all(), many=True, required=False
     )
+    # Read-only names alongside the writable ids, so a register row can render
+    # its tag chips without a second lookup.
+    tag_details = TagSummarySerializer(source="tags", many=True, read_only=True)
 
     class Meta:
         model = LedgerTransaction
@@ -421,6 +635,7 @@ class LedgerTransactionSerializer(
             "postings",
             "posting_lines",
             "tags",
+            "tag_details",
             "created_at",
             "updated_at",
         ]
@@ -452,6 +667,20 @@ class LedgerTransactionSerializer(
                 raise serializers.ValidationError(
                     _("Posting category must belong to budget file.")
                 )
+
+            subcategory = posting.get("subcategory")
+            if subcategory is not None:
+                if not category:
+                    raise serializers.ValidationError(
+                        _("A subcategory can only be set on a category posting.")
+                    )
+                if (
+                    subcategory.budget_file_id != budget_file.id
+                    or subcategory.category_id != category.id
+                ):
+                    raise serializers.ValidationError(
+                        _("Subcategory must belong to the posting's category.")
+                    )
 
             total += posting["amount"]
 

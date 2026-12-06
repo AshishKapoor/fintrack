@@ -15,6 +15,9 @@
  * * `cash_flow_sankey` - Cash Flow Sankey
  * * `subscriptions` - Subscriptions
  * * `debt_payoff` - Debt Payoff
+ * * `category_breakdown` - Category Breakdown
+ * * `tag_spending` - Tag Spending
+ * * `account_summary` - Account Summary
  */
 export type ReportTypeEnum = typeof ReportTypeEnum[keyof typeof ReportTypeEnum];
 
@@ -28,4 +31,7 @@ export const ReportTypeEnum = {
   cash_flow_sankey: 'cash_flow_sankey',
   subscriptions: 'subscriptions',
   debt_payoff: 'debt_payoff',
+  category_breakdown: 'category_breakdown',
+  tag_spending: 'tag_spending',
+  account_summary: 'account_summary',
 } as const;

@@ -7,6 +7,8 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..types import UNSET, Unset
+
 T = TypeVar("T", bound="SuggestedCategory")
 
 
@@ -21,11 +23,15 @@ class SuggestedCategory:
             category (int | None):
             category_name (str):
             source (None | str):
+            subcategory (int | None | Unset):
+            subcategory_name (str | Unset):
     """
 
     category: int | None
     category_name: str
     source: None | str
+    subcategory: int | None | Unset = UNSET
+    subcategory_name: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -37,6 +43,14 @@ class SuggestedCategory:
         source: None | str
         source = self.source
 
+        subcategory: int | None | Unset
+        if isinstance(self.subcategory, Unset):
+            subcategory = UNSET
+        else:
+            subcategory = self.subcategory
+
+        subcategory_name = self.subcategory_name
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -46,6 +60,10 @@ class SuggestedCategory:
                 "source": source,
             }
         )
+        if subcategory is not UNSET:
+            field_dict["subcategory"] = subcategory
+        if subcategory_name is not UNSET:
+            field_dict["subcategory_name"] = subcategory_name
 
         return field_dict
 
@@ -69,10 +87,23 @@ class SuggestedCategory:
 
         source = _parse_source(d.pop("source"))
 
+        def _parse_subcategory(data: object) -> int | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(int | None | Unset, data)
+
+        subcategory = _parse_subcategory(d.pop("subcategory", UNSET))
+
+        subcategory_name = d.pop("subcategory_name", UNSET)
+
         suggested_category = cls(
             category=category,
             category_name=category_name,
             source=source,
+            subcategory=subcategory,
+            subcategory_name=subcategory_name,
         )
 
         suggested_category.additional_properties = d

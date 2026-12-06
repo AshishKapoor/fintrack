@@ -29,6 +29,7 @@ const PAGES = [
   '/',
   '/transactions',
   '/categories',
+  '/tags',
   '/budgets',
   '/accounts',
   '/savings-goals',

@@ -88,7 +88,14 @@ export interface SavedReport {
   id: number
   budget_file: number
   name: string
-  report_type: 'net_worth' | 'cash_flow' | 'spending' | 'custom'
+  report_type:
+    | 'net_worth'
+    | 'cash_flow'
+    | 'spending'
+    | 'custom'
+    | 'category_breakdown'
+    | 'tag_spending'
+    | 'account_summary'
   definition: Record<string, unknown>
   pinned: boolean
   created_at: string
@@ -202,16 +209,33 @@ function guessCurrencyCode(): string {
 }
 
 let budgetFileCache: BudgetFile | null = null
+// The resolution in flight, shared by every concurrent caller. Without it,
+// a page that mounts several readers at once (the currency provider, the
+// entry forms' lists, the register) on a workspace with no budget file yet
+// had each of them POST its own "Primary Budget" - two files in one new
+// workspace, with the forms' lists and their saves able to land in
+// different ones.
+let budgetFileRequest: Promise<BudgetFile> | null = null
 
 /** Called when the active organization changes: the cached file is stale. */
 export function clearBudgetFileCache() {
   budgetFileCache = null
+  budgetFileRequest = null
 }
 
 /** Resolve the caller's default budget file, creating one if none exists. */
 export const getDefaultBudgetFile = async (): Promise<BudgetFile> => {
   if (budgetFileCache) return budgetFileCache
+  if (!budgetFileRequest) {
+    const request = resolveDefaultBudgetFile().finally(() => {
+      if (budgetFileRequest === request) budgetFileRequest = null
+    })
+    budgetFileRequest = request
+  }
+  return budgetFileRequest
+}
 
+const resolveDefaultBudgetFile = async (): Promise<BudgetFile> => {
   let files = await getAll<BudgetFile>('/api/v1/finance/budget-files/')
 
   // Membership scoping returns files from every organization the user is in;

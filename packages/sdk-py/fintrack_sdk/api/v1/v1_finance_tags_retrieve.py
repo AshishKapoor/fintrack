@@ -54,12 +54,13 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[Tag]:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         id (str):
@@ -88,12 +89,13 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> Tag | None:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         id (str):
@@ -117,12 +119,13 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[Tag]:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         id (str):
@@ -149,12 +152,13 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> Tag | None:
-    """Base class for the finance viewsets.
+    r"""Transaction-level labels (\"Goa Trip 2026\") that cut across categories.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
 
     Args:
         id (str):

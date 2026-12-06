@@ -6,18 +6,27 @@ import httpx
 
 from ... import errors
 from ...client import AuthenticatedClient, Client
-from ...types import Response
+from ...types import UNSET, Response, Unset
 
 
 def _get_kwargs(
     id: str,
+    *,
+    reassign_to: int | Unset = UNSET,
 ) -> dict[str, Any]:
+
+    params: dict[str, Any] = {}
+
+    params["reassign_to"] = reassign_to
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "delete",
         "url": "/api/v1/finance/categories/{id}/".format(
             id=quote(str(id), safe=""),
         ),
+        "params": params,
     }
 
     return _kwargs
@@ -50,16 +59,21 @@ def sync_detailed(
     id: str,
     *,
     client: AuthenticatedClient,
+    reassign_to: int | Unset = UNSET,
 ) -> Response[Any]:
-    """Base class for the finance viewsets.
+    """Delete a category without ever deleting ledger history.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A posting's category FK is CASCADE at the database level, so a bare
+    delete of a used category would take the postings with it - and the
+    zero-sum trigger would then abort the commit with an opaque error.
+    Instead: refuse (409, with the count) unless the caller names a
+    same-kind category to move the postings to. Archiving
+    (`is_archived`) remains the way to retire a category while keeping
+    its history exactly as it is.
 
     Args:
         id (str):
+        reassign_to (int | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -71,6 +85,7 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         id=id,
+        reassign_to=reassign_to,
     )
 
     response = client.get_httpx_client().request(
@@ -84,16 +99,21 @@ async def asyncio_detailed(
     id: str,
     *,
     client: AuthenticatedClient,
+    reassign_to: int | Unset = UNSET,
 ) -> Response[Any]:
-    """Base class for the finance viewsets.
+    """Delete a category without ever deleting ledger history.
 
-    Enforces authentication and, on unsafe methods, that the target budget
-    file admits writes for this user (viewers are read-only). Every subclass
-    remains responsible for scoping its own get_queryset() through
-    tenancy.budget_file_q - see ARCHITECTURE.md.
+    A posting's category FK is CASCADE at the database level, so a bare
+    delete of a used category would take the postings with it - and the
+    zero-sum trigger would then abort the commit with an opaque error.
+    Instead: refuse (409, with the count) unless the caller names a
+    same-kind category to move the postings to. Archiving
+    (`is_archived`) remains the way to retire a category while keeping
+    its history exactly as it is.
 
     Args:
         id (str):
+        reassign_to (int | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -105,6 +125,7 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         id=id,
+        reassign_to=reassign_to,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)

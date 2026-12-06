@@ -12,6 +12,7 @@ import { Suspense, lazy, useEffect } from 'react'
 // or pages the user never visits. See the performance budget in CONTRIBUTING.
 const HomePage = lazy(() => import('@/pages/home'))
 const CategoriesPage = lazy(() => import('@/pages/category'))
+const TagsPage = lazy(() => import('@/pages/tags'))
 const BudgetsPage = lazy(() => import('@/pages/budget'))
 const AccountsPage = lazy(() => import('@/pages/accounts'))
 const SavingsGoalsPage = lazy(() => import('@/pages/savings-goals'))
@@ -62,6 +63,7 @@ function App() {
                 <Routes>
                 <Route path='/' element={<HomePage />} />
                 <Route path='/categories' element={<CategoriesPage />} />
+                <Route path='/tags' element={<TagsPage />} />
                 <Route path='/budgets' element={<BudgetsPage />} />
                 <Route path='/accounts' element={<AccountsPage />} />
                 <Route path='/savings-goals' element={<SavingsGoalsPage />} />

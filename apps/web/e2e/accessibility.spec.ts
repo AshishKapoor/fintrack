@@ -131,6 +131,7 @@ test.describe('signed in', () => {
       ['/', 'Home'],
       ['/transactions', 'Transactions'],
       ['/categories', 'Categories'],
+      ['/tags', 'Tags'],
       ['/budgets', 'Budgets'],
       ['/accounts', 'Accounts'],
       ['/savings-goals', 'Savings goals'],

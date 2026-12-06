@@ -29,6 +29,9 @@ class SavedReport:
             * `cash_flow_sankey` - Cash Flow Sankey
             * `subscriptions` - Subscriptions
             * `debt_payoff` - Debt Payoff
+            * `category_breakdown` - Category Breakdown
+            * `tag_spending` - Tag Spending
+            * `account_summary` - Account Summary
         created_at (datetime.datetime):
         updated_at (datetime.datetime):
         definition (Any | Unset):

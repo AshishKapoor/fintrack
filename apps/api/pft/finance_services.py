@@ -12,8 +12,8 @@ from decimal import Decimal, InvalidOperation
 from xml.sax.saxutils import escape as xml_escape
 
 from django.db import transaction
-from django.db.models import Q, Sum, Value
-from django.db.models.functions import Coalesce, ExtractMonth, ExtractYear
+from django.db.models import OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, ExtractMonth, ExtractYear, NullIf
 from django.utils import timezone
 
 from .fx_rates import convert_amount
@@ -28,8 +28,10 @@ from .models import (
     ImportJob,
     LedgerPosting,
     LedgerTransaction,
+    LedgerTransactionTag,
     SavedReport,
     ScheduledTransaction,
+    Subcategory,
     Tag,
     TransactionEvent,
     TransactionRule,
@@ -225,13 +227,12 @@ def compute_net_worth_series(
     }
 
 
-def compute_cash_flow(budget_file: BudgetFile, start_date: date, end_date: date):
+def compute_cash_flow(
+    budget_file: BudgetFile, start_date: date, end_date: date, filters=None
+):
     category_rows = (
-        LedgerPosting.objects.filter(
-            transaction__budget_file=budget_file,
-            transaction__transaction_date__gte=start_date,
-            transaction__transaction_date__lte=end_date,
-            category__isnull=False,
+        _filtered_category_legs(
+            budget_file, start_date, end_date, filters or _NO_FILTERS
         )
         .values("category__kind")
         .annotate(total=Sum("amount"))
@@ -308,14 +309,14 @@ def compute_monthly_cash_flow(
     }
 
 
-def compute_spending_trends(budget_file: BudgetFile, start_date: date, end_date: date):
+def compute_spending_trends(
+    budget_file: BudgetFile, start_date: date, end_date: date, filters=None
+):
     rows = (
-        LedgerPosting.objects.filter(
-            transaction__budget_file=budget_file,
-            transaction__transaction_date__gte=start_date,
-            transaction__transaction_date__lte=end_date,
-            category__kind=Category.KIND_EXPENSE,
+        _filtered_category_legs(
+            budget_file, start_date, end_date, filters or _NO_FILTERS, ignore_kind=True
         )
+        .filter(category__kind=Category.KIND_EXPENSE)
         .annotate(year=ExtractYear("transaction__transaction_date"))
         .annotate(month=ExtractMonth("transaction__transaction_date"))
         .values("year", "month", "category__id", "category__name")
@@ -761,6 +762,689 @@ def compute_debt_payoff_projection(  # noqa: C901 - month-by-month simulation lo
     }
 
 
+# ---- Dimension reports: categories/subcategories, tags, accounts ------------
+#
+# These three share one filter vocabulary (`_ReportFilters`), so a report can
+# combine date range + account + category + subcategory + tag and every
+# report reads the combination the same way:
+#
+#   - category_ids / subcategory_ids restrict which *legs* count. Filtering a
+#     split transaction by "Food" counts its Food leg, not its whole amount.
+#   - account_ids / tag_ids restrict which *transactions* count (a tag or a
+#     paying account belongs to the transaction, not to one leg).
+#
+# Every transaction-level restriction is applied as `transaction_id IN
+# (subquery)`, never as a join, so a transaction carrying two of the selected
+# tags is still one set of legs - it can never be summed twice.
+#
+# Amounts: category legs are in the currency of the transaction's account leg
+# (a posting has no currency of its own). Totals are grouped by that currency
+# and converted to the budget file's currency at the report's end date with
+# fx_rates.convert_amount - the same as-of conversion account_balances uses.
+# A currency with no rate yet is left out of converted totals and flagged
+# with `missing_rate`, never guessed at.
+
+
+@dataclass
+class _ReportFilters:
+    kind: str | None
+    account_ids: list[int]
+    category_ids: list[int]
+    subcategory_ids: list[int]
+    tag_ids: list[int]
+    tags_match: str
+
+    def as_dict(self):
+        return {
+            "kind": self.kind,
+            "account_ids": self.account_ids,
+            "category_ids": self.category_ids,
+            "subcategory_ids": self.subcategory_ids,
+            "tag_ids": self.tag_ids,
+            "tags_match": self.tags_match,
+        }
+
+
+def _report_id_list(payload: dict, key: str) -> list[int]:
+    raw = payload.get(key)
+    if raw in (None, "", []):
+        return []
+    if not isinstance(raw, list | tuple):
+        raw = [raw]
+    ids = []
+    for item in raw:
+        for part in str(item).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            try:
+                ids.append(int(part))
+            except ValueError as exc:
+                raise ValueError(f"{key} must be a list of integer ids.") from exc
+    return sorted(set(ids))
+
+
+def _report_filters(budget_file: BudgetFile, payload: dict, *, default_kind=None):
+    """Parse and ownership-check the shared report filters.
+
+    Ids that do not belong to this budget file are a ValueError (-> 400), not
+    an empty result: an empty report would look like "you spent nothing on
+    that", which is a wrong answer rather than a refused question - and it
+    would also be an oracle for whether some other tenant's id exists.
+    """
+    kind = payload.get("kind", default_kind)
+    if kind in ("", "all"):
+        kind = None
+    if kind not in (None, Category.KIND_INCOME, Category.KIND_EXPENSE):
+        raise ValueError("kind must be 'income', 'expense' or 'all'.")
+
+    tags_match = payload.get("tags_match") or "any"
+    if tags_match not in ("any", "all"):
+        raise ValueError("tags_match must be 'any' or 'all'.")
+
+    filters = _ReportFilters(
+        kind=kind,
+        account_ids=_report_id_list(payload, "account_ids"),
+        category_ids=_report_id_list(payload, "category_ids"),
+        subcategory_ids=_report_id_list(payload, "subcategory_ids"),
+        tag_ids=_report_id_list(payload, "tag_ids"),
+        tags_match=tags_match,
+    )
+
+    for ids, model, label in (
+        (filters.account_ids, Account, "account"),
+        (filters.category_ids, Category, "category"),
+        (filters.subcategory_ids, Subcategory, "subcategory"),
+        (filters.tag_ids, Tag, "tag"),
+    ):
+        if not ids:
+            continue
+        owned = set(
+            model.objects.filter(budget_file=budget_file, id__in=ids).values_list(
+                "id", flat=True
+            )
+        )
+        unknown = set(ids) - owned
+        if unknown:
+            raise ValueError(f"Unknown {label} ids for this budget file.")
+    return filters
+
+
+def _transaction_scope(filters: _ReportFilters):
+    """Transaction-level restrictions as a list of `transaction_id IN` subqueries."""
+    scopes = []
+    if filters.account_ids:
+        scopes.append(
+            LedgerPosting.objects.filter(account_id__in=filters.account_ids).values(
+                "transaction_id"
+            )
+        )
+    if filters.tag_ids:
+        if filters.tags_match == "all":
+            for tag_id in filters.tag_ids:
+                scopes.append(
+                    LedgerTransactionTag.objects.filter(tag_id=tag_id).values(
+                        "transaction_id"
+                    )
+                )
+        else:
+            scopes.append(
+                LedgerTransactionTag.objects.filter(tag_id__in=filters.tag_ids).values(
+                    "transaction_id"
+                )
+            )
+    return scopes
+
+
+def _filtered_category_legs(
+    budget_file: BudgetFile,
+    start_date: date,
+    end_date: date,
+    filters: _ReportFilters,
+    *,
+    ignore_kind: bool = False,
+):
+    legs = LedgerPosting.objects.filter(
+        transaction__budget_file=budget_file,
+        transaction__transaction_date__gte=start_date,
+        transaction__transaction_date__lte=end_date,
+        category__isnull=False,
+    )
+    if filters.kind and not ignore_kind:
+        legs = legs.filter(category__kind=filters.kind)
+    if filters.category_ids:
+        legs = legs.filter(category_id__in=filters.category_ids)
+    if filters.subcategory_ids:
+        legs = legs.filter(subcategory_id__in=filters.subcategory_ids)
+    for scope in _transaction_scope(filters):
+        legs = legs.filter(transaction_id__in=scope)
+    return legs
+
+
+def _with_leg_currency(legs, budget_file: BudgetFile):
+    """Annotate each category leg with the currency of its transaction's
+    (first) account leg - blank currency codes fall back to the file's."""
+    account_currency = (
+        LedgerPosting.objects.filter(
+            transaction_id=OuterRef("transaction_id"), account__isnull=False
+        )
+        .order_by("sort_order", "id")
+        .values("account__currency_code")[:1]
+    )
+    return legs.annotate(
+        leg_currency=Coalesce(
+            NullIf(Subquery(account_currency), Value("")),
+            Value(budget_file.currency_code),
+        )
+    )
+
+
+class _Converter:
+    """Convert per-currency totals into the budget file's currency, once per
+    currency, remembering whether any currency had no rate."""
+
+    def __init__(self, budget_file: BudgetFile, as_of: date):
+        self.home = budget_file.currency_code
+        self.as_of = as_of
+        self.missing_rate = False
+        self.missing_currencies: set[str] = set()
+
+    def __call__(self, amount: Decimal, currency: str) -> Decimal | None:
+        if not currency or currency == self.home:
+            return amount
+        converted = convert_amount(amount, currency, self.home, as_of=self.as_of)
+        if converted is None:
+            self.missing_rate = True
+            self.missing_currencies.add(currency)
+            return None
+        return converted.quantize(Decimal("0.01"))
+
+
+def _signed_for_kind(amount: Decimal, kind: str) -> Decimal:
+    """Category legs are positive for spending and negative for income (see
+    compute_monthly_cash_flow). Report both as "how much", so a refund on an
+    expense category still reduces that category's spending."""
+    return -amount if kind == Category.KIND_INCOME else amount
+
+
+def _percent(part: Decimal, whole: Decimal):
+    if not whole:
+        return None
+    return float((part / whole * 100).quantize(Decimal("0.1")))
+
+
+def _category_tree(rows, convert: _Converter):
+    """Fold (category, subcategory, currency) aggregate rows into a
+    category -> subcategory tree with converted amounts, percentages and
+    distinct transaction counts."""
+    categories: dict[int, dict] = {}
+    for row in rows:
+        converted = convert(row["total"] or Decimal("0.00"), row["leg_currency"])
+        if converted is None:
+            continue
+        amount = _signed_for_kind(converted, row["category__kind"])
+        node = categories.setdefault(
+            row["category_id"],
+            {
+                "category_id": row["category_id"],
+                "category": row["category__name"],
+                "kind": row["category__kind"],
+                "group": row["category__group__name"],
+                "amount": Decimal("0.00"),
+                "transaction_ids": set(),
+                "subcategories": {},
+            },
+        )
+        node["amount"] += amount
+        node["transaction_ids"].update(row["transaction_ids"])
+        sub = node["subcategories"].setdefault(
+            row["subcategory_id"],
+            {
+                "subcategory_id": row["subcategory_id"],
+                "subcategory": row["subcategory__name"],
+                "amount": Decimal("0.00"),
+                "transaction_ids": set(),
+            },
+        )
+        sub["amount"] += amount
+        sub["transaction_ids"].update(row["transaction_ids"])
+    return categories
+
+
+def _aggregate_legs_by_category(legs, budget_file: BudgetFile):
+    """(category, subcategory, currency) totals plus the transaction ids
+    behind each - ids are needed for distinct counts across currencies."""
+    rows = (
+        _with_leg_currency(legs, budget_file)
+        .values(
+            "category_id",
+            "category__name",
+            "category__kind",
+            "category__group__name",
+            "subcategory_id",
+            "subcategory__name",
+            "leg_currency",
+        )
+        .annotate(total=Sum("amount"))
+        .order_by()
+    )
+    rows = list(rows)
+    if not rows:
+        return rows
+    # Transaction ids per group: one extra grouped query rather than an
+    # ArrayAgg (keeps this independent of django.contrib.postgres).
+    id_rows = (
+        _with_leg_currency(legs, budget_file)
+        .values("category_id", "subcategory_id", "leg_currency", "transaction_id")
+        .distinct()
+        .order_by()
+    )
+    ids_by_key: dict[tuple, set[int]] = {}
+    for id_row in id_rows:
+        key = (id_row["category_id"], id_row["subcategory_id"], id_row["leg_currency"])
+        ids_by_key.setdefault(key, set()).add(id_row["transaction_id"])
+    for row in rows:
+        key = (row["category_id"], row["subcategory_id"], row["leg_currency"])
+        row["transaction_ids"] = ids_by_key.get(key, set())
+    return rows
+
+
+def _serialize_category_tree(categories: dict, total: Decimal):
+    result = []
+    for node in sorted(
+        categories.values(), key=lambda item: (-item["amount"], item["category"])
+    ):
+        subcategories = [
+            {
+                "subcategory_id": sub["subcategory_id"],
+                # null means "no subcategory" - legs filed under the parent
+                # category only (every pre-subcategory posting, for one).
+                "subcategory": sub["subcategory"],
+                "amount": str(sub["amount"]),
+                "percent_of_category": _percent(sub["amount"], node["amount"]),
+                "percent": _percent(sub["amount"], total),
+                "transaction_count": len(sub["transaction_ids"]),
+            }
+            for sub in sorted(
+                node["subcategories"].values(),
+                key=lambda item: (
+                    item["subcategory_id"] is None,
+                    -item["amount"],
+                    item["subcategory"] or "",
+                ),
+            )
+        ]
+        result.append(
+            {
+                "category_id": node["category_id"],
+                "category": node["category"],
+                "kind": node["kind"],
+                "group": node["group"],
+                "amount": str(node["amount"]),
+                "percent": _percent(node["amount"], total),
+                "transaction_count": len(node["transaction_ids"]),
+                "subcategories": subcategories,
+            }
+        )
+    return result
+
+
+def compute_category_breakdown(
+    budget_file: BudgetFile,
+    start_date: date,
+    end_date: date,
+    filters: _ReportFilters,
+):
+    """Spending (or income) per category with a per-subcategory drill-down.
+
+    `kind` defaults to expense: a percentage-of-total across income and
+    expense mixed together does not mean anything.
+    """
+    legs = _filtered_category_legs(budget_file, start_date, end_date, filters)
+    convert = _Converter(budget_file, end_date)
+    rows = _aggregate_legs_by_category(legs, budget_file)
+    categories = _category_tree(rows, convert)
+    total = sum((node["amount"] for node in categories.values()), Decimal("0.00"))
+    transaction_ids = set().union(
+        *(node["transaction_ids"] for node in categories.values())
+    )
+    return {
+        "type": SavedReport.TYPE_CATEGORY_BREAKDOWN,
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "currency_code": budget_file.currency_code,
+        "filters": filters.as_dict(),
+        "total": str(total),
+        "transaction_count": len(transaction_ids),
+        "missing_rate": convert.missing_rate,
+        "categories": _serialize_category_tree(categories, total),
+    }
+
+
+TAG_REPORT_TRANSACTION_LIMIT = 500
+
+
+def compute_tag_spending(
+    budget_file: BudgetFile,
+    start_date: date,
+    end_date: date,
+    filters: _ReportFilters,
+):
+    """What a tag (or several) cost: a union total, per-tag totals for
+    comparison, a category/subcategory breakdown and the transactions.
+
+    Aggregate semantics when several tags are selected:
+
+      - `total` / `transaction_count` / `categories` cover the *union*: every
+        transaction carrying at least one selected tag (or all of them, with
+        tags_match="all"), each counted exactly once however many of the
+        selected tags it carries.
+      - `tags[]` is each tag on its own, for side-by-side comparison. A
+        transaction tagged both "Goa Trip" and "Family Vacation" appears in
+        both rows - so those rows can sum to more than `total`, and
+        `overlap_amount` says by exactly how much.
+
+    With no tag selected, every tag in the file is compared and the union is
+    "all tagged transactions".
+    """
+    selected_tag_ids = filters.tag_ids or list(
+        Tag.objects.filter(budget_file=budget_file).values_list("id", flat=True)
+    )
+    union_filters = _ReportFilters(**{**filters.as_dict(), "tag_ids": selected_tag_ids})
+    convert = _Converter(budget_file, end_date)
+
+    if not selected_tag_ids:
+        legs = LedgerPosting.objects.none()
+    else:
+        legs = _filtered_category_legs(budget_file, start_date, end_date, union_filters)
+
+    rows = _aggregate_legs_by_category(legs, budget_file)
+    categories = _category_tree(rows, convert)
+    total = sum((node["amount"] for node in categories.values()), Decimal("0.00"))
+    union_ids = set().union(*(node["transaction_ids"] for node in categories.values()))
+
+    # Per-tag rows: the same legs, attributed to each selected tag they carry.
+    per_tag = []
+    tags = Tag.objects.filter(budget_file=budget_file, id__in=selected_tag_ids)
+    tag_links = LedgerTransactionTag.objects.filter(
+        tag_id__in=selected_tag_ids, transaction_id__in=union_ids
+    ).values_list("tag_id", "transaction_id")
+    tx_ids_by_tag: dict[int, set[int]] = {}
+    for tag_id, transaction_id in tag_links:
+        tx_ids_by_tag.setdefault(tag_id, set()).add(transaction_id)
+
+    amount_by_tx: dict[int, Decimal] = {}
+    if union_ids:
+        for row in (
+            _with_leg_currency(legs, budget_file)
+            .values("transaction_id", "category__kind", "leg_currency")
+            .annotate(total=Sum("amount"))
+            .order_by()
+        ):
+            converted = convert(row["total"] or Decimal("0.00"), row["leg_currency"])
+            if converted is None:
+                continue
+            amount_by_tx[row["transaction_id"]] = amount_by_tx.get(
+                row["transaction_id"], Decimal("0.00")
+            ) + _signed_for_kind(converted, row["category__kind"])
+
+    for tag in tags.order_by("name", "id"):
+        ids = tx_ids_by_tag.get(tag.id, set())
+        amount = sum(
+            (amount_by_tx.get(tx_id, Decimal("0.00")) for tx_id in ids),
+            Decimal("0.00"),
+        )
+        per_tag.append(
+            {
+                "tag_id": tag.id,
+                "tag": tag.name,
+                "amount": str(amount),
+                "percent": _percent(amount, total),
+                "transaction_count": len(ids),
+            }
+        )
+    per_tag.sort(key=lambda row: (-Decimal(row["amount"]), row["tag"]))
+    per_tag_sum = sum((Decimal(row["amount"]) for row in per_tag), Decimal("0.00"))
+
+    transactions = []
+    if union_ids:
+        tx_queryset = (
+            LedgerTransaction.objects.filter(id__in=union_ids)
+            .select_related("payee")
+            .prefetch_related(
+                "postings__account", "postings__category", "postings__subcategory"
+            )
+            .order_by("-transaction_date", "-id")[:TAG_REPORT_TRANSACTION_LIMIT]
+        )
+        tags_by_tx: dict[int, list[dict]] = {}
+        for link in LedgerTransactionTag.objects.filter(
+            transaction_id__in=union_ids
+        ).select_related("tag"):
+            tags_by_tx.setdefault(link.transaction_id, []).append(
+                {"id": link.tag_id, "name": link.tag.name}
+            )
+        for ledger_tx in tx_queryset:
+            postings = list(ledger_tx.postings.all())
+            account_leg = next((p for p in postings if p.account_id), None)
+            transactions.append(
+                {
+                    "id": ledger_tx.id,
+                    "transaction_date": ledger_tx.transaction_date.isoformat(),
+                    "payee": ledger_tx.payee.name if ledger_tx.payee else "",
+                    "memo": ledger_tx.memo,
+                    "amount": str(amount_by_tx.get(ledger_tx.id, Decimal("0.00"))),
+                    "account": account_leg.account.name if account_leg else "",
+                    "categories": [
+                        {
+                            "category": p.category.name,
+                            "subcategory": p.subcategory.name
+                            if p.subcategory
+                            else None,
+                        }
+                        for p in postings
+                        if p.category_id
+                    ],
+                    "tags": sorted(
+                        tags_by_tx.get(ledger_tx.id, []), key=lambda t: t["name"]
+                    ),
+                }
+            )
+
+    return {
+        "type": SavedReport.TYPE_TAG_SPENDING,
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "currency_code": budget_file.currency_code,
+        "filters": union_filters.as_dict() if filters.tag_ids else filters.as_dict(),
+        "total": str(total),
+        "transaction_count": len(union_ids),
+        "overlap_amount": str(per_tag_sum - total),
+        "missing_rate": convert.missing_rate,
+        "tags": per_tag,
+        "categories": _serialize_category_tree(categories, total),
+        "transactions": transactions,
+        "transactions_truncated": len(union_ids) > TAG_REPORT_TRANSACTION_LIMIT,
+    }
+
+
+def compute_account_summary(
+    budget_file: BudgetFile,
+    start_date: date,
+    end_date: date,
+    filters: _ReportFilters,
+):
+    """Per account: income and expenses booked through it, transfers in and
+    out, opening/closing balance and a monthly trend - in the account's own
+    currency (no conversion needed: every figure belongs to one account) plus
+    a converted closing balance for comparing across currencies.
+
+    Attribution: a category leg belongs to the account of its transaction's
+    (first) account leg - the paying account for an expense, the receiving
+    account for income. Category/subcategory/tag/kind filters narrow which
+    category legs count toward income and expenses; balances and transfers
+    are always the account's whole truth, since a balance filtered by
+    category is not a balance.
+    """
+    accounts = Account.objects.filter(budget_file=budget_file).order_by("id")
+    if filters.account_ids:
+        accounts = accounts.filter(id__in=filters.account_ids)
+    accounts = list(accounts)
+    account_ids = [account.id for account in accounts]
+
+    paying_account = (
+        LedgerPosting.objects.filter(
+            transaction_id=OuterRef("transaction_id"), account__isnull=False
+        )
+        .order_by("sort_order", "id")
+        .values("account_id")[:1]
+    )
+    legs = _filtered_category_legs(budget_file, start_date, end_date, filters).annotate(
+        paying_account_id=Subquery(paying_account)
+    )
+    legs = legs.filter(paying_account_id__in=account_ids)
+
+    flows: dict[int, dict] = {
+        account_id: {"income": Decimal("0.00"), "expenses": Decimal("0.00")}
+        for account_id in account_ids
+    }
+    tx_ids: dict[int, set[int]] = {account_id: set() for account_id in account_ids}
+    for row in (
+        legs.values("paying_account_id", "category__kind")
+        .annotate(total=Sum("amount"))
+        .order_by()
+    ):
+        bucket = flows[row["paying_account_id"]]
+        total = row["total"] or Decimal("0.00")
+        if row["category__kind"] == Category.KIND_INCOME:
+            bucket["income"] += -total
+        else:
+            bucket["expenses"] += total
+    for row in legs.values("paying_account_id", "transaction_id").distinct().order_by():
+        tx_ids[row["paying_account_id"]].add(row["transaction_id"])
+
+    trend: dict[tuple[int, int, int], dict] = {}
+    for row in (
+        legs.annotate(year=ExtractYear("transaction__transaction_date"))
+        .annotate(month=ExtractMonth("transaction__transaction_date"))
+        .values("paying_account_id", "year", "month", "category__kind")
+        .annotate(total=Sum("amount"))
+        .order_by()
+    ):
+        bucket = trend.setdefault(
+            (row["paying_account_id"], row["year"], row["month"]),
+            {"income": Decimal("0.00"), "expenses": Decimal("0.00")},
+        )
+        total = row["total"] or Decimal("0.00")
+        if row["category__kind"] == Category.KIND_INCOME:
+            bucket["income"] += -total
+        else:
+            bucket["expenses"] += total
+
+    # Transfers: account legs of transactions that have no category leg at all.
+    transfer_legs = LedgerPosting.objects.filter(
+        account_id__in=account_ids,
+        transaction__transaction_date__gte=start_date,
+        transaction__transaction_date__lte=end_date,
+    ).exclude(
+        transaction_id__in=LedgerPosting.objects.filter(category__isnull=False).values(
+            "transaction_id"
+        )
+    )
+    transfers: dict[int, dict] = {
+        account_id: {"in": Decimal("0.00"), "out": Decimal("0.00")}
+        for account_id in account_ids
+    }
+    for row in (
+        transfer_legs.values("account_id")
+        .annotate(
+            incoming=Coalesce(
+                Sum("amount", filter=Q(amount__gt=0)), Value(Decimal("0.00"))
+            ),
+            outgoing=Coalesce(
+                Sum("amount", filter=Q(amount__lt=0)), Value(Decimal("0.00"))
+            ),
+        )
+        .order_by()
+    ):
+        transfers[row["account_id"]]["in"] += row["incoming"]
+        transfers[row["account_id"]]["out"] += -row["outgoing"]
+
+    def balance_as_of(as_of: date) -> dict[int, Decimal]:
+        totals = {
+            row["account_id"]: row["total"] or Decimal("0.00")
+            for row in LedgerPosting.objects.filter(
+                account_id__in=account_ids, transaction__transaction_date__lte=as_of
+            )
+            .values("account_id")
+            .annotate(total=Sum("amount"))
+            .order_by()
+        }
+        return {
+            account.id: account.opening_balance
+            + totals.get(account.id, Decimal("0.00"))
+            for account in accounts
+        }
+
+    opening = balance_as_of(start_date - timedelta(days=1))
+    closing = balance_as_of(end_date)
+
+    convert = _Converter(budget_file, end_date)
+    rows = []
+    for account in accounts:
+        currency_code = account.effective_currency_code
+        converted_closing = convert(closing[account.id], currency_code)
+        rows.append(
+            {
+                "account_id": account.id,
+                "name": account.name,
+                "type": account.type,
+                "is_archived": account.is_archived,
+                "currency_code": currency_code,
+                "opening_balance": str(opening[account.id]),
+                "closing_balance": str(closing[account.id]),
+                "converted_closing_balance": (
+                    str(converted_closing) if converted_closing is not None else None
+                ),
+                "income": str(flows[account.id]["income"]),
+                "expenses": str(flows[account.id]["expenses"]),
+                "transfers_in": str(transfers[account.id]["in"]),
+                "transfers_out": str(transfers[account.id]["out"]),
+                "net_change": str(closing[account.id] - opening[account.id]),
+                "transaction_count": len(tx_ids[account.id]),
+                "trend": [
+                    {
+                        "year": year,
+                        "month": month,
+                        "income": str(values["income"]),
+                        "expenses": str(values["expenses"]),
+                    }
+                    for (acc_id, year, month), values in sorted(trend.items())
+                    if acc_id == account.id
+                ],
+            }
+        )
+
+    return {
+        "type": SavedReport.TYPE_ACCOUNT_SUMMARY,
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "currency_code": budget_file.currency_code,
+        "filters": filters.as_dict(),
+        "missing_rate": convert.missing_rate,
+        "accounts": rows,
+    }
+
+
+_NO_FILTERS = _ReportFilters(
+    kind=None,
+    account_ids=[],
+    category_ids=[],
+    subcategory_ids=[],
+    tag_ids=[],
+    tags_match="any",
+)
+
+
 def _report_date(value, field_name):
     """Parse a report date, turning malformed input into a clear ValueError."""
     try:
@@ -794,11 +1478,33 @@ def run_report(budget_file: BudgetFile, payload: dict):  # noqa: C901 - report_t
         )
         return compute_net_worth(budget_file, as_of)
 
+    if start_date > end_date:
+        raise ValueError("start_date must be on or before end_date.")
+
     if report_type == SavedReport.TYPE_CASH_FLOW:
-        return compute_cash_flow(budget_file, start_date, end_date)
+        # kind is meaningless for a report that is income *and* expenses.
+        filters = _report_filters(budget_file, {**payload, "kind": None})
+        return compute_cash_flow(budget_file, start_date, end_date, filters)
 
     if report_type == SavedReport.TYPE_SPENDING:
-        return compute_spending_trends(budget_file, start_date, end_date)
+        filters = _report_filters(budget_file, {**payload, "kind": None})
+        return compute_spending_trends(budget_file, start_date, end_date, filters)
+
+    if report_type == SavedReport.TYPE_CATEGORY_BREAKDOWN:
+        filters = _report_filters(
+            budget_file, payload, default_kind=Category.KIND_EXPENSE
+        )
+        return compute_category_breakdown(budget_file, start_date, end_date, filters)
+
+    if report_type == SavedReport.TYPE_TAG_SPENDING:
+        filters = _report_filters(
+            budget_file, payload, default_kind=Category.KIND_EXPENSE
+        )
+        return compute_tag_spending(budget_file, start_date, end_date, filters)
+
+    if report_type == SavedReport.TYPE_ACCOUNT_SUMMARY:
+        filters = _report_filters(budget_file, payload)
+        return compute_account_summary(budget_file, start_date, end_date, filters)
 
     if report_type == "monthly_cash_flow":
         return compute_monthly_cash_flow(budget_file, start_date, end_date)
@@ -839,11 +1545,8 @@ def run_report(budget_file: BudgetFile, payload: dict):  # noqa: C901 - report_t
         )
 
     group_by = payload.get("group_by", "category")
-    queryset = LedgerPosting.objects.filter(
-        transaction__budget_file=budget_file,
-        transaction__transaction_date__gte=start_date,
-        transaction__transaction_date__lte=end_date,
-        category__isnull=False,
+    queryset = _filtered_category_legs(
+        budget_file, start_date, end_date, _report_filters(budget_file, payload)
     )
 
     if group_by == "month":
@@ -1025,8 +1728,11 @@ def apply_three_month_average(budget_month: BudgetMonth):
 def _normalize_rows_for_export(queryset):
     rows = []
     for ledger_tx in queryset:
-        tag_names = ", ".join(ledger_tx.tags.values_list("name", flat=True))
-        for posting in ledger_tx.postings.all().order_by("sort_order", "id"):
+        # Read through the prefetch cache - .values_list()/.order_by() would
+        # each issue a fresh query per transaction.
+        tag_names = ", ".join(sorted(tag.name for tag in ledger_tx.tags.all()))
+        postings = sorted(ledger_tx.postings.all(), key=lambda p: (p.sort_order, p.id))
+        for posting in postings:
             rows.append(
                 {
                     "transaction_id": str(ledger_tx.id),
@@ -1042,6 +1748,9 @@ def _normalize_rows_for_export(queryset):
                     "posting_memo": posting.memo,
                     "account": posting.account.name if posting.account else "",
                     "category": posting.category.name if posting.category else "",
+                    "subcategory": (
+                        posting.subcategory.name if posting.subcategory else ""
+                    ),
                 }
             )
     return rows
@@ -1163,7 +1872,12 @@ def run_export_job(export_job: ExportJob):
         queryset = (
             LedgerTransaction.objects.filter(budget_file=export_job.budget_file)
             .select_related("payee")
-            .prefetch_related("postings__account", "postings__category", "tags")
+            .prefetch_related(
+                "postings__account",
+                "postings__category",
+                "postings__subcategory",
+                "tags",
+            )
         )
 
         start_date = export_job.filters.get("start_date")
@@ -1334,6 +2048,18 @@ def _validate_template_posting_targets(budget_file, postings: list[dict]):
     category_ids = {
         p.get("category_id") for p in postings if p.get("category_id") is not None
     }
+    for posting in postings:
+        subcategory_id = posting.get("subcategory_id")
+        if subcategory_id is None:
+            continue
+        if not Subcategory.objects.filter(
+            budget_file=budget_file,
+            id=subcategory_id,
+            category_id=posting.get("category_id"),
+        ).exists():
+            raise ValueError(
+                f"Unknown subcategory id {subcategory_id} for this posting's category."
+            )
 
     if account_ids:
         owned = set(
@@ -1384,9 +2110,16 @@ def materialize_scheduled_transaction(schedule: ScheduledTransaction):
                 transaction=ledger_tx,
                 account_id=item.get("account_id"),
                 category_id=item.get("category_id"),
+                subcategory_id=item.get("subcategory_id"),
                 amount=Decimal(str(item["amount"])),
                 memo=item.get("memo", ""),
                 sort_order=idx,
+            )
+
+        tag_ids = template.get("tag_ids") or []
+        if tag_ids:
+            ledger_tx.tags.set(
+                Tag.objects.filter(budget_file=schedule.budget_file, id__in=tag_ids)
             )
 
         TransactionEvent.objects.create(

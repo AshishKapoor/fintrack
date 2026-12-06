@@ -1,17 +1,18 @@
-import { useAllCategories } from '@/lib/finance-lists'
 import { format } from 'date-fns'
 import { Calendar as CalendarIcon, Check, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import useSWR from 'swr'
 
 import type { LedgerTransaction } from '@/client/gen/pft/ledgerTransaction'
 import {
   v1FinanceTransactionsCreate,
   v1FinanceTransactionsUpdate,
 } from '@/client/gen/pft/v1/v1'
+import { AccountSelect } from '@/components/account-select'
+import { CategorySelect, SubcategorySelect } from '@/components/category-fields'
 import { PayeeCombobox } from '@/components/payee-combobox'
+import { TagMultiSelect } from '@/components/tag-multi-select'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import { Input } from '@/components/ui/input'
@@ -24,26 +25,42 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { TableCell, TableRow } from '@/components/ui/table'
-import { getDefaultBudgetFile, getDefaultBudgetFileId } from '@/lib/finance-client'
+import { accountForSave, useEntryLists } from '@/lib/entry-form'
+import { getDefaultBudgetFileId } from '@/lib/finance-client'
 import {
+  accountLegOf,
   buildPostings,
   displayFields,
-  resolveDefaultAccountId,
   useInvalidateLedger,
   type TransactionKind,
 } from '@/lib/ledger'
+import { reconcileSubcategory, rememberAccount } from '@/lib/transaction-dimensions'
 
 interface DraftState {
   date: Date
   payeeId: number | null
-  categoryId: string
+  categoryId: number | null
+  subcategoryId: number | null
+  /** undefined: not touched yet - follow the suggested default account. */
+  accountId: number | null | undefined
+  tagIds: number[]
   amount: string
   kind: TransactionKind
   memo: string
 }
 
 function emptyDraft(): DraftState {
-  return { date: new Date(), payeeId: null, categoryId: '', amount: '', kind: 'expense', memo: '' }
+  return {
+    date: new Date(),
+    payeeId: null,
+    categoryId: null,
+    subcategoryId: null,
+    accountId: undefined,
+    tagIds: [],
+    amount: '',
+    kind: 'expense',
+    memo: '',
+  }
 }
 
 function draftFromTransaction(transaction: LedgerTransaction): DraftState {
@@ -51,7 +68,10 @@ function draftFromTransaction(transaction: LedgerTransaction): DraftState {
   return {
     date: new Date(transaction.transaction_date),
     payeeId: transaction.payee ?? null,
-    categoryId: display.categoryId ? String(display.categoryId) : '',
+    categoryId: display.categoryId,
+    subcategoryId: display.subcategoryId,
+    accountId: accountLegOf(transaction)?.account ?? null,
+    tagIds: [...(transaction.tags ?? [])],
     amount: display.amount.toFixed(2),
     kind: display.kind,
     memo: display.title,
@@ -66,6 +86,9 @@ function draftFromTransaction(transaction: LedgerTransaction): DraftState {
  * (more than one category leg) fall back to the full dialog instead of
  * rendering here - a single amount/category pair per row doesn't have room
  * for an arbitrary split, and the dialog already handles that case well.
+ *
+ * Columns match the register: date | payee | category + subcategory |
+ * account | tags | amount | actions.
  */
 export function InlineTransactionRow({
   transaction,
@@ -83,8 +106,9 @@ export function InlineTransactionRow({
   const [saving, setSaving] = useState(false)
   const amountRef = useRef<HTMLInputElement>(null)
 
-  const { data: categories } = useAllCategories()
-  const { data: activeFile } = useSWR('active-budget-file', getDefaultBudgetFile)
+  const originalAccountId = transaction ? (accountLegOf(transaction)?.account ?? null) : null
+  const lists = useEntryLists(draft.kind, originalAccountId)
+  const accountId = draft.accountId === undefined ? lists.suggestedAccountId : draft.accountId
   const refreshLedger = useInvalidateLedger()
 
   useEffect(() => {
@@ -97,14 +121,11 @@ export function InlineTransactionRow({
     }
   }, [transaction])
 
-  const filteredCategories = (categories ?? []).filter(
-    (category) =>
-      category.kind === draft.kind &&
-      !category.is_archived &&
-      (activeFile ? category.budget_file === activeFile.id : true),
-  )
-
-  const canSave = draft.amount !== '' && Number(draft.amount) > 0 && !!draft.categoryId
+  const canSave =
+    draft.amount !== '' &&
+    Number(draft.amount) > 0 &&
+    !!draft.categoryId &&
+    (accountId !== null || lists.accounts.length === 0)
 
   const reset = () => setDraft(emptyDraft())
 
@@ -112,14 +133,13 @@ export function InlineTransactionRow({
     if (!canSave || saving) return
     setSaving(true)
     try {
+      const postingAccountId = await accountForSave(accountId)
       const postings = buildPostings(
-        transaction
-          ? (transaction.posting_lines.find((line) => line.account !== null)?.account ??
-              (await resolveDefaultAccountId()))
-          : await resolveDefaultAccountId(),
-        parseInt(draft.categoryId),
+        postingAccountId,
+        draft.categoryId as number,
         draft.amount,
         draft.kind,
+        draft.subcategoryId,
       )
       if (transaction) {
         await v1FinanceTransactionsUpdate(String(transaction.id), {
@@ -127,9 +147,10 @@ export function InlineTransactionRow({
           transaction_date: format(draft.date, 'yyyy-MM-dd'),
           memo: draft.memo,
           payee: draft.payeeId,
+          tags: draft.tagIds,
           postings,
         } as never)
-        toast.success('Transaction updated successfully')
+        toast.success(t('editTransaction.updated'))
       } else {
         const budgetFileId = await getDefaultBudgetFileId()
         await v1FinanceTransactionsCreate({
@@ -137,16 +158,18 @@ export function InlineTransactionRow({
           transaction_date: format(draft.date, 'yyyy-MM-dd'),
           memo: draft.memo || (draft.payeeId ? '' : 'Transaction'),
           payee: draft.payeeId,
+          tags: draft.tagIds,
           postings,
         } as never)
-        toast.success('Transaction created successfully')
+        rememberAccount(budgetFileId, postingAccountId)
+        toast.success(t('addTransaction.created'))
         reset()
       }
       await refreshLedger()
       onDone()
     } catch (err) {
       console.error('Failed to save transaction:', err)
-      toast.error('Failed to save transaction')
+      toast.error(t('quickAdd.error'))
     } finally {
       setSaving(false)
     }
@@ -187,7 +210,12 @@ export function InlineTransactionRow({
           <Select
             value={draft.kind}
             onValueChange={(value) =>
-              setDraft((d) => ({ ...d, kind: value as TransactionKind, categoryId: '' }))
+              setDraft((d) => ({
+                ...d,
+                kind: value as TransactionKind,
+                categoryId: null,
+                subcategoryId: null,
+              }))
             }
           >
             <SelectTrigger aria-label={t('transactions.kind')} className='w-28 shrink-0'>
@@ -200,7 +228,7 @@ export function InlineTransactionRow({
           </Select>
           <div className='min-w-0 flex-1'>
             <PayeeCombobox
-              budgetFileId={activeFile?.id ?? transaction?.budget_file ?? null}
+              budgetFileId={lists.budgetFileId ?? transaction?.budget_file ?? null}
               value={draft.payeeId}
               onChange={(payeeId) => setDraft((d) => ({ ...d, payeeId }))}
             />
@@ -208,21 +236,43 @@ export function InlineTransactionRow({
         </div>
       </TableCell>
       <TableCell>
-        <Select
-          value={draft.categoryId}
-          onValueChange={(value) => setDraft((d) => ({ ...d, categoryId: value }))}
-        >
-          <SelectTrigger aria-label={t('quickAdd.category')}>
-            <SelectValue placeholder={t('quickAdd.category')} />
-          </SelectTrigger>
-          <SelectContent>
-            {filteredCategories.map((category) => (
-              <SelectItem key={category.id} value={String(category.id)}>
-                {category.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className='flex min-w-36 flex-col gap-1'>
+          <CategorySelect
+            categories={lists.categories}
+            value={draft.categoryId}
+            onChange={(categoryId) =>
+              setDraft((d) => ({
+                ...d,
+                categoryId,
+                subcategoryId: reconcileSubcategory(lists.subcategories, categoryId, d.subcategoryId),
+              }))
+            }
+          />
+          <SubcategorySelect
+            subcategories={lists.subcategories}
+            categoryId={draft.categoryId}
+            value={draft.subcategoryId}
+            onChange={(subcategoryId) => setDraft((d) => ({ ...d, subcategoryId }))}
+          />
+        </div>
+      </TableCell>
+      <TableCell>
+        <AccountSelect
+          kind={draft.kind}
+          accounts={lists.accounts}
+          value={accountId}
+          className='min-w-28'
+          onChange={(next) => setDraft((d) => ({ ...d, accountId: next }))}
+        />
+      </TableCell>
+      <TableCell>
+        <TagMultiSelect
+          compact
+          className='min-w-24'
+          budgetFileId={lists.budgetFileId ?? transaction?.budget_file ?? null}
+          value={draft.tagIds}
+          onChange={(tagIds) => setDraft((d) => ({ ...d, tagIds }))}
+        />
       </TableCell>
       <TableCell>
         <Input
@@ -231,6 +281,7 @@ export function InlineTransactionRow({
           min='0'
           step='0.01'
           placeholder='0.00'
+          aria-label={t('addTransaction.amount')}
           className='w-24'
           value={draft.amount}
           onChange={(e) => setDraft((d) => ({ ...d, amount: e.target.value }))}

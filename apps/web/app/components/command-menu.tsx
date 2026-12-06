@@ -107,6 +107,7 @@ export function CommandMenu() {
           <CommandGroup heading={t("nav.setup")}>
             {[
               { to: "/categories", icon: Tag, label: t("nav.categories") },
+              { to: "/tags", icon: Tag, label: t("nav.tags") },
               { to: "/rules?tab=rules", icon: Repeat, label: t("nav.rules") },
               { to: "/transactions?import=1", icon: FileText, label: t("nav.import") },
               { to: "/accounts?tab=bank-sync", icon: Landmark, label: t("nav.bankSync") },

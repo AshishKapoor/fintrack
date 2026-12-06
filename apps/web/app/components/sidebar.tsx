@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Settings,
   Tag,
+  Tags,
   TrendingUp,
   Upload,
   Wand2,
@@ -90,6 +91,7 @@ export function Sidebar({ expanded, toggleSidebar, isMobile, isOpen, onOpenChang
       quiet: true,
       items: [
         { to: '/categories', icon: Tag, label: t('nav.categories') },
+        { to: '/tags', icon: Tags, label: t('nav.tags') },
         { to: '/rules?tab=rules', icon: Wand2, label: t('nav.rules') },
         { to: '/transactions?import=1', icon: Upload, label: t('nav.import') },
         { to: '/accounts?tab=bank-sync', icon: RefreshCw, label: t('nav.bankSync') },

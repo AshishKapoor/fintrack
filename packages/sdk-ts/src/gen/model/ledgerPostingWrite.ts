@@ -12,6 +12,8 @@ export interface LedgerPostingWrite {
   account?: number | null;
   /** @nullable */
   category?: number | null;
+  /** @nullable */
+  subcategory?: number | null;
   /** @pattern ^-?\d{0,12}(?:\.\d{0,2})?$ */
   amount: string;
   /** @maxLength 255 */

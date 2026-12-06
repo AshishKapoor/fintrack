@@ -11,9 +11,14 @@ export interface LedgerPostingRead {
   /** @nullable */
   account?: number | null;
   readonly account_name: string;
+  readonly account_type: string;
+  readonly account_currency_code: string;
   /** @nullable */
   category?: number | null;
   readonly category_name: string;
+  /** @nullable */
+  subcategory?: number | null;
+  readonly subcategory_name: string;
   /** @pattern ^-?\d{0,12}(?:\.\d{0,2})?$ */
   amount: string;
   /** @maxLength 255 */

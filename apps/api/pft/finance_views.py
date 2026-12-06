@@ -1,12 +1,24 @@
 from datetime import date
 from decimal import Decimal
 
-from django.db.models import Count, Max, Q, Sum, Value
+from django.db import transaction as db_transaction
+from django.db.models import (
+    Count,
+    IntegerField,
+    Max,
+    OuterRef,
+    Q,
+    Subquery,
+    Sum,
+    Value,
+)
 from django.db.models.functions import Abs, Coalesce
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from drf_spectacular.utils import extend_schema
+from django.utils.translation import gettext as _
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import filters, generics, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -42,6 +54,7 @@ from .finance_serializers import (
     SavedReportSerializer,
     SavingsGoalSerializer,
     ScheduledTransactionSerializer,
+    SubcategorySerializer,
     SuggestedCategorySerializer,
     SyncConnectionAccountSerializer,
     SyncConnectionSerializer,
@@ -77,10 +90,12 @@ from .models import (
     ImportJob,
     LedgerPosting,
     LedgerTransaction,
+    LedgerTransactionTag,
     Payee,
     SavedReport,
     SavingsGoal,
     ScheduledTransaction,
+    Subcategory,
     SyncConnection,
     SyncConnectionAccount,
     Tag,
@@ -111,6 +126,50 @@ def parse_iso_date(raw, field_name):
         raise ValidationError(
             {field_name: "Expected a date in YYYY-MM-DD format."}
         ) from exc
+
+
+def parse_id_list(request, name):
+    """Integer ids from `?name=1,2&name=3` - both spellings, merged.
+
+    Garbage is a 400 rather than a silently-ignored filter: a register that
+    quietly drops a filter it could not parse shows the user a total that
+    looks filtered but is not.
+    """
+    values = []
+    for raw in request.query_params.getlist(name):
+        for part in str(raw).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            try:
+                values.append(int(part))
+            except ValueError as exc:
+                raise ValidationError(
+                    {name: "Expected a comma-separated list of integer ids."}
+                ) from exc
+    return values
+
+
+def _distinct_transaction_count(field):
+    """`COUNT(DISTINCT transaction_id)` of the postings whose `field` is the
+    row being annotated, as a correlated subquery.
+
+    The category and subcategory lists are loaded in full by every entry
+    form; a per-row subquery walks the posting FK index for just that row,
+    where a join + GROUP BY would aggregate every posting in the ledger on
+    every page load.
+    """
+    return Coalesce(
+        Subquery(
+            LedgerPosting.objects.filter(**{field: OuterRef("pk")})
+            .order_by()
+            .values(field)
+            .annotate(n=Count("transaction_id", distinct=True))
+            .values("n")[:1],
+            output_field=IntegerField(),
+        ),
+        Value(0),
+    )
 
 
 class UserScopedModelViewSet(viewsets.ModelViewSet):
@@ -354,13 +413,246 @@ class CategoryViewSet(UserScopedModelViewSet):
     serializer_class = CategorySerializer
 
     def get_queryset(self):
-        queryset = Category.objects.filter(budget_file_q(self.request.user)).order_by(
-            "id"
+        queryset = (
+            Category.objects.filter(budget_file_q(self.request.user))
+            .annotate(usage_count=_distinct_transaction_count("category"))
+            .order_by("id")
         )
         budget_file = self.request.query_params.get("budget_file")
         if budget_file:
             queryset = queryset.filter(budget_file_id=budget_file)
         return queryset
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "reassign_to",
+                OpenApiTypes.INT,
+                description=(
+                    "Move every posting and envelope assignment to this "
+                    "category of the same kind before "
+                    "deleting. Required when the category is in use."
+                ),
+            )
+        ]
+    )
+    def destroy(self, request, *args, **kwargs):
+        """Delete a category without ever deleting ledger history.
+
+        A posting's category FK is CASCADE at the database level, so a bare
+        delete of a used category would take the postings with it - and the
+        zero-sum trigger would then abort the commit with an opaque error.
+        Instead: refuse (409, with the count) unless the caller names a
+        same-kind category to move the postings to. Archiving
+        (`is_archived`) remains the way to retire a category while keeping
+        its history exactly as it is.
+        """
+        category = self.get_object()
+        self.check_budget_file_writable(category.budget_file)
+
+        postings = LedgerPosting.objects.filter(category=category)
+        in_use = postings.values("transaction").distinct().count()
+        reassign_raw = request.query_params.get("reassign_to")
+
+        if not reassign_raw:
+            if in_use:
+                return Response(
+                    {
+                        "detail": _(
+                            "This category is used by %(count)s transaction(s). "
+                            "Choose another category to move them to, or archive "
+                            "it instead."
+                        )
+                        % {"count": in_use},
+                        "code": "category_in_use",
+                        "transaction_count": in_use,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            self.perform_destroy(category)
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        try:
+            target_id = int(reassign_raw)
+        except ValueError as exc:
+            raise ValidationError({"reassign_to": "Expected an integer id."}) from exc
+        target = (
+            Category.objects.filter(
+                budget_file_q(request.user, write=True),
+                budget_file_id=category.budget_file_id,
+                pk=target_id,
+            )
+            .exclude(pk=category.pk)
+            .first()
+        )
+        if target is None:
+            raise ValidationError({"reassign_to": _("Unknown category.")})
+        if target.kind != category.kind:
+            raise ValidationError(
+                {
+                    "reassign_to": _(
+                        "Transactions can only move to a category of the same kind "
+                        "(income or expense)."
+                    )
+                }
+            )
+
+        with db_transaction.atomic():
+            # Subcategories belong to the category being deleted, so the
+            # moved legs lose theirs - they stay correct, just less specific.
+            moved = postings.update(category=target, subcategory=None)
+            for assignment in EnvelopeAssignment.objects.filter(category=category):
+                existing = EnvelopeAssignment.objects.filter(
+                    budget_month=assignment.budget_month, category=target
+                ).first()
+                if existing is None:
+                    assignment.category = target
+                    assignment.save(update_fields=["category", "updated_at"])
+                else:
+                    existing.assigned_amount += assignment.assigned_amount
+                    existing.carryover_amount += assignment.carryover_amount
+                    existing.save(
+                        update_fields=[
+                            "assigned_amount",
+                            "carryover_amount",
+                            "updated_at",
+                        ]
+                    )
+            self.perform_destroy(category)
+
+        return Response(
+            {"reassigned_postings": moved, "reassigned_to": target.id},
+            status=status.HTTP_200_OK,
+        )
+
+
+class SubcategoryViewSet(UserScopedModelViewSet):
+    """Subcategories - see the Subcategory model for why these are a separate
+    two-level table rather than a parent pointer on Category.
+    """
+
+    serializer_class = SubcategorySerializer
+
+    def get_queryset(self):
+        queryset = (
+            Subcategory.objects.filter(budget_file_q(self.request.user))
+            .select_related("category")
+            .annotate(usage_count=_distinct_transaction_count("subcategory"))
+            .order_by("category_id", "sort_order", "name", "id")
+        )
+        budget_file = self.request.query_params.get("budget_file")
+        if budget_file:
+            queryset = queryset.filter(budget_file_id=budget_file)
+        category_ids = parse_id_list(self.request, "category")
+        if category_ids:
+            queryset = queryset.filter(category_id__in=category_ids)
+        return queryset
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("budget_file", OpenApiTypes.INT),
+            OpenApiParameter(
+                "category",
+                OpenApiTypes.STR,
+                description="Comma-separated parent category ids.",
+            ),
+        ]
+    )
+    def list(self, request, *args, **kwargs):
+        return super().list(request, *args, **kwargs)
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "reassign_to",
+                OpenApiTypes.INT,
+                description=(
+                    "Move this subcategory's postings to another subcategory of "
+                    "the same parent category before deleting."
+                ),
+            ),
+            OpenApiParameter(
+                "detach",
+                OpenApiTypes.BOOL,
+                description=(
+                    "Clear the subcategory from its postings (they stay in the "
+                    "parent category) before deleting."
+                ),
+            ),
+        ]
+    )
+    def destroy(self, request, *args, **kwargs):
+        """Delete safely: an unused subcategory goes immediately; a used one
+        needs either `reassign_to` (a sibling under the same parent) or
+        `detach=true` (keep the postings in the parent category only).
+        Without one of those the answer is 409 with the transaction count -
+        never a silent change to anybody's history.
+        """
+        subcategory = self.get_object()
+        self.check_budget_file_writable(subcategory.budget_file)
+
+        postings = LedgerPosting.objects.filter(subcategory=subcategory)
+        in_use = postings.values("transaction").distinct().count()
+        reassign_raw = request.query_params.get("reassign_to")
+        detach = (request.query_params.get("detach") or "").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+
+        target = None
+        if reassign_raw:
+            try:
+                target_id = int(reassign_raw)
+            except ValueError as exc:
+                raise ValidationError(
+                    {"reassign_to": "Expected an integer id."}
+                ) from exc
+            target = (
+                Subcategory.objects.filter(
+                    budget_file_q(request.user, write=True),
+                    category_id=subcategory.category_id,
+                    pk=target_id,
+                )
+                .exclude(pk=subcategory.pk)
+                .first()
+            )
+            if target is None:
+                raise ValidationError(
+                    {
+                        "reassign_to": _(
+                            "Choose another subcategory of the same category."
+                        )
+                    }
+                )
+        elif in_use and not detach:
+            return Response(
+                {
+                    "detail": _(
+                        "This subcategory is used by %(count)s transaction(s). "
+                        "Move them to another subcategory, or keep them in the "
+                        "parent category only."
+                    )
+                    % {"count": in_use},
+                    "code": "subcategory_in_use",
+                    "transaction_count": in_use,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        with db_transaction.atomic():
+            moved = postings.update(subcategory=target)
+            self.perform_destroy(subcategory)
+
+        if not in_use:
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        return Response(
+            {
+                "reassigned_postings": moved,
+                "reassigned_to": target.id if target else None,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class PayeeViewSet(UserScopedModelViewSet):
@@ -400,11 +692,30 @@ class PayeeViewSet(UserScopedModelViewSet):
             .first()
         )
         if row:
+            subcategory_row = (
+                LedgerPosting.objects.filter(
+                    transaction__payee=payee,
+                    category_id=row["category_id"],
+                    subcategory__isnull=False,
+                )
+                .values("subcategory_id", "subcategory__name")
+                .annotate(
+                    count=Count("id"), last_used=Max("transaction__transaction_date")
+                )
+                .order_by("-count", "-last_used")
+                .first()
+            )
             return Response(
                 {
                     "category": row["category_id"],
                     "category_name": row["category__name"],
                     "source": "history",
+                    "subcategory": (
+                        subcategory_row["subcategory_id"] if subcategory_row else None
+                    ),
+                    "subcategory_name": (
+                        subcategory_row["subcategory__name"] if subcategory_row else ""
+                    ),
                 }
             )
 
@@ -431,14 +742,68 @@ class PayeeViewSet(UserScopedModelViewSet):
 
 
 class TagViewSet(UserScopedModelViewSet):
+    """Transaction-level labels ("Goa Trip 2026") that cut across categories.
+
+    A tag attaches to a LedgerTransaction (LedgerTransactionTag), never to a
+    single posting: a split transaction tagged for a trip keeps its full
+    per-category breakdown, and the tag reports count each transaction once.
+    Deleting a tag removes only the label - no posting or amount changes - so
+    unlike categories it needs no reassignment step.
+    """
+
     serializer_class = TagSerializer
+    filter_backends = [filters.SearchFilter]
+    search_fields = ["name"]
 
     def get_queryset(self):
-        queryset = Tag.objects.filter(budget_file_q(self.request.user)).order_by("id")
+        queryset = (
+            Tag.objects.filter(budget_file_q(self.request.user))
+            .annotate(usage_count=Count("transaction_links", distinct=True))
+            .order_by("id")
+        )
         budget_file = self.request.query_params.get("budget_file")
         if budget_file:
             queryset = queryset.filter(budget_file_id=budget_file)
         return queryset
+
+
+TRANSACTION_LIST_PARAMETERS = [
+    OpenApiParameter("budget_file", OpenApiTypes.INT),
+    OpenApiParameter("start_date", OpenApiTypes.DATE),
+    OpenApiParameter("end_date", OpenApiTypes.DATE),
+    OpenApiParameter(
+        "type",
+        OpenApiTypes.STR,
+        enum=["income", "expense"],
+        description="Transactions with a category leg of this kind.",
+    ),
+    OpenApiParameter(
+        "account",
+        OpenApiTypes.STR,
+        description="Comma-separated account ids: transactions with a leg on any.",
+    ),
+    OpenApiParameter(
+        "category",
+        OpenApiTypes.STR,
+        description="Comma-separated category ids: transactions with a leg in any.",
+    ),
+    OpenApiParameter(
+        "subcategory",
+        OpenApiTypes.STR,
+        description="Comma-separated subcategory ids: transactions with a leg in any.",
+    ),
+    OpenApiParameter(
+        "tags",
+        OpenApiTypes.STR,
+        description="Comma-separated tag ids. See tags_match.",
+    ),
+    OpenApiParameter(
+        "tags_match",
+        OpenApiTypes.STR,
+        enum=["any", "all"],
+        description="'any' (default): carries at least one tag; 'all': every tag.",
+    ),
+]
 
 
 class LedgerTransactionViewSet(UserScopedModelViewSet):
@@ -453,8 +818,13 @@ class LedgerTransactionViewSet(UserScopedModelViewSet):
     def get_queryset(self):
         queryset = (
             LedgerTransaction.objects.filter(budget_file_q(self.request.user))
-            .select_related("payee")
-            .prefetch_related("postings__account", "postings__category", "tags")
+            .select_related("payee", "budget_file")
+            .prefetch_related(
+                "postings__account__budget_file",
+                "postings__category",
+                "postings__subcategory",
+                "tags",
+            )
             .annotate(
                 amount=Abs(
                     Coalesce(
@@ -482,11 +852,55 @@ class LedgerTransactionViewSet(UserScopedModelViewSet):
 
         # Income and expense are a property of the category on the posting, not
         # of the transaction, so filtering by "type" filters on that category.
-        tx_type = self.request.query_params.get("type")
+        return self._apply_dimension_filters(queryset)
+
+    def _apply_dimension_filters(self, queryset):
+        """type / account / category / subcategory / tags.
+
+        All of these go through `id__in` subqueries rather than joins: a join
+        on postings would multiply the rows the `amount` annotation sums
+        over, so a split transaction with two matching legs would show up at
+        twice its real amount (which is what the old join-based `type`
+        filter did).
+        """
+        params = self.request.query_params
+        legs = LedgerPosting.objects.all()
+
+        tx_type = params.get("type")
         if tx_type in {Category.KIND_INCOME, Category.KIND_EXPENSE}:
-            queryset = queryset.filter(postings__category__kind=tx_type).distinct()
+            queryset = queryset.filter(
+                id__in=legs.filter(category__kind=tx_type).values("transaction_id")
+            )
+
+        for param, lookup in (
+            ("account", "account_id__in"),
+            ("category", "category_id__in"),
+            ("subcategory", "subcategory_id__in"),
+        ):
+            ids = parse_id_list(self.request, param)
+            if ids:
+                queryset = queryset.filter(
+                    id__in=legs.filter(**{lookup: ids}).values("transaction_id")
+                )
+
+        tag_ids = parse_id_list(self.request, "tags")
+        if tag_ids:
+            links = LedgerTransactionTag.objects.all()
+            if params.get("tags_match") == "all":
+                for tag_id in set(tag_ids):
+                    queryset = queryset.filter(
+                        id__in=links.filter(tag_id=tag_id).values("transaction_id")
+                    )
+            else:
+                queryset = queryset.filter(
+                    id__in=links.filter(tag_id__in=tag_ids).values("transaction_id")
+                )
 
         return queryset
+
+    @extend_schema(parameters=TRANSACTION_LIST_PARAMETERS)
+    def list(self, request, *args, **kwargs):
+        return super().list(request, *args, **kwargs)
 
     @action(detail=False, methods=["post"], url_path="bulk-update")
     def bulk_update(self, request):
@@ -546,7 +960,7 @@ class PostingViewSet(UserScopedModelViewSet):
     def get_queryset(self):
         queryset = LedgerPosting.objects.filter(
             budget_file_q(self.request.user, prefix="transaction__budget_file"),
-        ).select_related("account", "category", "transaction")
+        ).select_related("account", "category", "subcategory", "transaction")
         tx_id = self.request.query_params.get("transaction")
         if tx_id:
             queryset = queryset.filter(transaction_id=tx_id)

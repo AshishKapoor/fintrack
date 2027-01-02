@@ -5,6 +5,7 @@ from django.core.validators import validate_email
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, permissions, status
+from rest_framework.exceptions import AuthenticationFailed, NotAuthenticated
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -137,14 +138,40 @@ class LogoutView(APIView):
     """Revoke a refresh token.
 
     POST {"refresh": "<token>"} revokes that token; the `pft_refresh` HttpOnly
-    cookie is used instead when present. POST {"all": true} revokes every
-    session for the current user. Either way, any refresh cookie is cleared.
+    cookie is used instead when present. Holding the refresh token is enough,
+    so this works after the access token has expired. POST {"all": true}
+    revokes every session for the current user and does require a valid access
+    token. Either way, any refresh cookie is cleared.
     """
 
-    permission_classes = [IsAuthenticated]
+    # Access tokens live 5 minutes, so signing out after a short idle sends a
+    # stale one. Requiring authentication here turned that into a 401 that left
+    # the refresh token and its cookie working. CSRF exposure matches
+    # CookieTokenRefreshView: the cookie is SameSite, and only JSON is parsed.
+    permission_classes = [AllowAny]
+
+    def perform_authentication(self, request):
+        """Note a bad access token instead of rejecting the request outright.
+
+        DRF leaves the request anonymous once authentication has raised, so
+        the throttles that run next count it per IP like any other anonymous
+        call. post() re-raises the error where an identity is required.
+        """
+        self.authentication_error = None
+        try:
+            super().perform_authentication(request)
+        except AuthenticationFailed as exc:
+            self.authentication_error = exc
+
+    def require_authentication(self, request):
+        if not request.user.is_authenticated:
+            raise self.authentication_error or NotAuthenticated()
 
     def post(self, request):
-        if request.data.get("all"):
+        data = request.data if isinstance(request.data, dict) else {}
+
+        if data.get("all"):
+            self.require_authentication(request)
             revoked = blacklist_all_refresh_tokens(request.user)
             response = Response(
                 {"detail": _("All sessions signed out."), "revoked": revoked}
@@ -152,10 +179,9 @@ class LogoutView(APIView):
             clear_refresh_cookie(response)
             return response
 
-        refresh_token = request.COOKIES.get(REFRESH_COOKIE_NAME) or request.data.get(
-            "refresh"
-        )
+        refresh_token = request.COOKIES.get(REFRESH_COOKIE_NAME) or data.get("refresh")
         if not refresh_token:
+            self.require_authentication(request)
             return Response(
                 {"detail": _("refresh is required (or pass all=true).")},
                 status=status.HTTP_400_BAD_REQUEST,

@@ -38,6 +38,15 @@ The format is loosely [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Redis moves from 7 to 8 in the compose stack. No action needed: Redis only
   carries queued jobs in flight here.
 
+### Fixed
+
+- **Signing out after a few idle minutes now really ends the session.** The
+  access token had expired by then, so the server refused the sign-out and left
+  the refresh cookie working, and opening the app again signed you back in.
+  `POST /api/token/logout/` now accepts the refresh token itself as proof;
+  `{"all": true}` still needs a valid access token. A sign-out made while
+  offline is finished the next time the app loads with a connection.
+
 ## [1.0.0] — 2026-08-28
 
 The v1.0.0 hardening pass ([ROADMAP.md](ROADMAP.md) Phase 4). This is where the

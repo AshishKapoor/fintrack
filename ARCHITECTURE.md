@@ -389,6 +389,8 @@ detectable regressed, which is the part CI can actually hold true.
   token.
 - `POST /api/token/logout/` blacklists one token, or every session with
   `{"all": true}`. Changing a password blacklists everything.
+  Holding the refresh token is enough to revoke it, so signing out works after
+  the access token expires; `{"all": true}` needs a valid access token.
 - **Transport differs by caller.** The web app sends `X-Use-Refresh-Cookie: 1`
   on all three endpoints above, which does two things: the response omits
   `refresh` from the body, and the refresh token instead arrives as an

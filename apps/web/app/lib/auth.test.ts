@@ -246,6 +246,160 @@ describe('logout', () => {
   })
 })
 
+describe('logout when the server does not accept it first time', () => {
+  const LOGOUT = 'http://localhost:8000/api/token/logout/'
+  const REFRESH = 'http://localhost:8000/api/token/refresh/'
+
+  const status = (code: number) => new Response(null, { status: code })
+  const offline = () => new TypeError('Failed to fetch')
+  const calls = () => vi.mocked(fetch).mock.calls.map(([url]) => url)
+  const authorization = (call: number) =>
+    (vi.mocked(fetch).mock.calls[call][1]?.headers as Record<string, string>).Authorization
+
+  beforeEach(() => {
+    localStorage.clear()
+    vi.stubGlobal('fetch', vi.fn())
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  it('retries with a fresh token when an older server rejects a stale one', async () => {
+    const auth = await importAuth()
+    const fresh = makeToken(300)
+    auth.setTokens(makeToken(-60))
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(status(401))
+      .mockResolvedValueOnce(jsonResponse({ access: fresh }))
+      .mockResolvedValueOnce(status(200))
+
+    await auth.logout()
+
+    expect(calls()).toEqual([LOGOUT, REFRESH, LOGOUT])
+    expect(authorization(2)).toBe(`Bearer ${fresh}`)
+    expect(auth.isLoggedIn()).toBe(false)
+    expect(auth.getAccessToken()).toBeNull()
+  })
+
+  it('does not refresh when the server accepts the stale token', async () => {
+    const auth = await importAuth()
+    auth.setTokens(makeToken(-60))
+    vi.mocked(fetch).mockResolvedValueOnce(status(200))
+
+    await auth.logout()
+
+    expect(calls()).toEqual([LOGOUT])
+  })
+
+  it('waits for a refresh in flight, whose new cookie would outlive the logout', async () => {
+    const auth = await importAuth()
+    let finishRefresh!: (response: Response) => void
+    vi.mocked(fetch)
+      .mockReturnValueOnce(new Promise((resolve) => (finishRefresh = resolve)))
+      .mockResolvedValueOnce(status(200))
+
+    const refreshing = auth.refreshAccessToken()
+    const leaving = auth.logout()
+    await Promise.resolve()
+    expect(calls()).toEqual([REFRESH])
+
+    finishRefresh(jsonResponse({ access: makeToken(300) }))
+    await Promise.all([refreshing, leaving])
+
+    expect(calls()).toEqual([REFRESH, LOGOUT])
+    expect(auth.isLoggedIn()).toBe(false)
+  })
+
+  it.each([
+    ['offline', () => Promise.reject(offline())],
+    ['failing', () => Promise.resolve(status(503))],
+  ])('finishes signing out on the next load if the server was %s', async (_, respond) => {
+    const before = await importAuth()
+    before.setTokens(makeToken(300))
+    vi.mocked(fetch).mockImplementationOnce(respond)
+    await before.logout()
+    expect(before.isLoggedIn()).toBe(false)
+
+    // A new page load: the refresh cookie is still there and still valid, so
+    // refreshing would sign the person straight back in.
+    vi.mocked(fetch).mockClear()
+    vi.mocked(fetch).mockResolvedValueOnce(status(200))
+    const after = await importAuth()
+
+    await expect(after.initAuth()).resolves.toBe(false)
+    expect(calls()).toEqual([LOGOUT])
+
+    // Settled, so later loads go back to the ordinary check.
+    vi.mocked(fetch).mockClear()
+    vi.mocked(fetch).mockResolvedValueOnce(status(401))
+    const later = await importAuth()
+    await later.initAuth()
+    expect(calls()).toEqual([REFRESH])
+  })
+
+  it('stays signed out across loads for as long as the server is unreachable', async () => {
+    vi.mocked(fetch).mockImplementation(() => Promise.reject(offline()))
+    const before = await importAuth()
+    before.setTokens(makeToken(300))
+    await before.logout()
+
+    for (let load = 0; load < 2; load += 1) {
+      vi.mocked(fetch).mockClear()
+      const auth = await importAuth()
+      await expect(auth.initAuth()).resolves.toBe(false)
+      expect(calls()).toEqual([LOGOUT])
+    }
+  })
+
+  it('treats a session the server no longer knows as signed out', async () => {
+    const auth = await importAuth()
+    auth.setTokens(makeToken(-60))
+    vi.mocked(fetch).mockResolvedValue(status(401))
+    await auth.logout()
+    expect(calls()).toEqual([LOGOUT, REFRESH])
+
+    vi.mocked(fetch).mockClear()
+    const after = await importAuth()
+    await after.initAuth()
+    expect(calls()).toEqual([REFRESH])
+  })
+
+  it('forgets an unfinished logout once someone signs in again', async () => {
+    const before = await importAuth()
+    before.setTokens(makeToken(300))
+    vi.mocked(fetch).mockRejectedValueOnce(offline())
+    await before.logout()
+
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ access: makeToken(300) }))
+    await before.login('demo@fintrack.local', 'hunter2')
+
+    vi.mocked(fetch).mockClear()
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ access: makeToken(300) }))
+    const after = await importAuth()
+    await expect(after.initAuth()).resolves.toBe(true)
+    expect(calls()).toEqual([REFRESH])
+  })
+
+  it('does not turn a connection drop into a remembered logout', async () => {
+    // getAuthToken() gives up when it cannot refresh, but nobody asked to sign
+    // out: once the connection is back, the cookie must still work.
+    const before = await importAuth()
+    before.setTokens(makeToken(-60))
+    vi.mocked(fetch).mockImplementation(() => Promise.reject(offline()))
+    await expect(before.getAuthToken()).resolves.toBeNull()
+    // Nor may it end the session on the server: another tab may have just
+    // rotated the shared cookie, which is one reason this refresh can fail.
+    expect(calls()).toEqual([REFRESH])
+
+    vi.mocked(fetch).mockReset()
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ access: makeToken(300) }))
+    const after = await importAuth()
+    await expect(after.initAuth()).resolves.toBe(true)
+  })
+})
+
 describe('register', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn())

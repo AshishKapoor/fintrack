@@ -103,8 +103,10 @@ export const useTokenCreate = <TError = unknown>(
  * Revoke a refresh token.
 
 POST {"refresh": "<token>"} revokes that token; the `pft_refresh` HttpOnly
-cookie is used instead when present. POST {"all": true} revokes every
-session for the current user. Either way, any refresh cookie is cleared.
+cookie is used instead when present. Holding the refresh token is enough,
+so this works after the access token has expired. POST {"all": true}
+revokes every session for the current user and does require a valid access
+token. Either way, any refresh cookie is cleared.
  */
 export const tokenLogoutCreate = (
     

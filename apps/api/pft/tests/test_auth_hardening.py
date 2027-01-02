@@ -4,6 +4,7 @@ Before this, a refresh token could not be revoked at all: there was no logout
 endpoint and a password change left every outstanding token working.
 """
 
+from datetime import timedelta
 from unittest import mock
 
 from django.contrib.auth import get_user_model
@@ -11,6 +12,7 @@ from django.core.cache import cache
 from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework.throttling import SimpleRateThrottle
+from rest_framework_simplejwt.tokens import AccessToken
 
 User = get_user_model()
 
@@ -102,6 +104,135 @@ class TokenRevocationTests(APITestCase):
             status.HTTP_401_UNAUTHORIZED,
             msg="a password change must not leave old refresh tokens working",
         )
+
+
+class StaleAccessTokenLogoutTests(APITestCase):
+    """Signing out must end the session even once the access token has expired.
+
+    Access tokens live 5 minutes, so anyone who idles and then signs out sends
+    a stale one. Holding the refresh token is what authorises revoking it.
+    """
+
+    COOKIE_HEADER = {"HTTP_X_USE_REFRESH_COOKIE": "1"}
+
+    def setUp(self):
+        self.email = "stale@example.com"
+        self.user = User.objects.create_user(
+            email=self.email, username=self.email, password=PASSWORD
+        )
+        cache.clear()
+
+    def sign_in(self, **headers):
+        response = self.client.post(
+            "/api/token/",
+            {"email": self.email, "password": PASSWORD},
+            format="json",
+            **headers,
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response
+
+    def use_expired_access_token(self):
+        token = AccessToken.for_user(self.user)
+        token.set_exp(lifetime=-timedelta(minutes=1))
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+    def logout(self, body):
+        return self.client.post("/api/token/logout/", body, format="json")
+
+    def assert_refresh_rejected(self, refresh):
+        # Sent in the body with no cookies, so this proves the token itself is
+        # dead rather than merely absent from the client.
+        self.client.cookies.clear()
+        self.client.credentials()
+        response = self.client.post(
+            "/api/token/refresh/", {"refresh": refresh}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def assert_cookie_session_ended(self, refresh):
+        logout = self.logout({})
+        self.assertEqual(logout.status_code, status.HTTP_200_OK)
+        self.assertEqual(logout.cookies["pft_refresh"].value, "")
+        self.assertEqual(logout.cookies["pft_refresh"]["path"], "/api/token/")
+        self.assert_refresh_rejected(refresh)
+
+    def test_expired_access_token_still_ends_the_cookie_session(self):
+        refresh = self.sign_in(**self.COOKIE_HEADER).cookies["pft_refresh"].value
+        self.use_expired_access_token()
+        self.assert_cookie_session_ended(refresh)
+
+    def test_invalid_access_token_still_ends_the_cookie_session(self):
+        refresh = self.sign_in(**self.COOKIE_HEADER).cookies["pft_refresh"].value
+        self.client.credentials(HTTP_AUTHORIZATION="Bearer not-a-token")
+        self.assert_cookie_session_ended(refresh)
+
+    def test_missing_access_token_still_ends_the_cookie_session(self):
+        refresh = self.sign_in(**self.COOKIE_HEADER).cookies["pft_refresh"].value
+        self.assert_cookie_session_ended(refresh)
+
+    def test_expired_access_token_still_revokes_a_body_refresh_token(self):
+        refresh = self.sign_in().data["refresh"]
+        self.use_expired_access_token()
+        logout = self.logout({"refresh": refresh})
+        self.assertEqual(logout.status_code, status.HTTP_200_OK)
+        self.assert_refresh_rejected(refresh)
+
+    def test_stale_logout_leaves_other_sessions_alone(self):
+        other = self.sign_in().data["refresh"]
+        mine = self.sign_in().data["refresh"]
+        self.use_expired_access_token()
+        self.assertEqual(self.logout({"refresh": mine}).status_code, status.HTTP_200_OK)
+
+        self.client.credentials()
+        response = self.client.post(
+            "/api/token/refresh/", {"refresh": other}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_an_unusable_refresh_cookie_is_still_cleared(self):
+        self.client.cookies["pft_refresh"] = "not-a-token"
+        logout = self.logout({})
+        self.assertEqual(logout.status_code, status.HTTP_200_OK)
+        self.assertEqual(logout.cookies["pft_refresh"].value, "")
+
+    def test_an_access_token_does_not_authorise_as_a_refresh_token(self):
+        # Same answer as any other unusable token, and nothing is blacklisted.
+        refresh = self.sign_in().data["refresh"]
+        logout = self.logout({"refresh": str(AccessToken.for_user(self.user))})
+        self.assertEqual(logout.status_code, status.HTTP_200_OK)
+        response = self.client.post(
+            "/api/token/refresh/", {"refresh": refresh}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_logout_all_rejects_a_stale_access_token_despite_the_cookie(self):
+        # One refresh token proves one session, not the right to end them all.
+        self.sign_in(**self.COOKIE_HEADER)
+        self.use_expired_access_token()
+
+        logout = self.logout({"all": True})
+        self.assertEqual(logout.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(logout.data["code"], "token_not_valid")
+        self.assertNotIn("pft_refresh", logout.cookies)
+
+        self.client.credentials()
+        refreshed = self.client.post("/api/token/refresh/", {}, format="json")
+        self.assertEqual(refreshed.status_code, status.HTTP_200_OK)
+
+    def test_logout_all_rejects_a_refresh_token_without_an_access_token(self):
+        refresh = self.sign_in().data["refresh"]
+        logout = self.logout({"all": True, "refresh": refresh})
+        self.assertEqual(logout.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_logout_with_no_credentials_at_all_is_a_401(self):
+        self.assertEqual(self.logout({}).status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.use_expired_access_token()
+        self.assertEqual(self.logout({}).status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_a_body_that_is_not_an_object_is_not_a_server_error(self):
+        self.assertEqual(self.logout(["x"]).status_code, status.HTTP_401_UNAUTHORIZED)
 
 
 class RefreshCookieTests(APITestCase):

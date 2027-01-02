@@ -16,6 +16,12 @@ import { PFT_BASE_URL } from '@/client/httpPFTClient'
 
 const REFRESH_COOKIE_HEADER = { 'X-Use-Refresh-Cookie': '1' }
 
+// Set while a requested sign-out has not reached the server. The refresh
+// cookie is HttpOnly, so this page cannot drop it itself; without a reminder
+// the next load would refresh from it and sign the person back in. Holds a
+// flag, never a token.
+const PENDING_LOGOUT_KEY = 'fintrack_pending_logout'
+
 let authToken: string | null = null
 let tokenExpiry: number | null = null
 let authenticated = false
@@ -93,7 +99,19 @@ export async function login(email: string, password: string) {
   // header above (it always does, for every supported browser) - only
   // `access` ever reaches page JavaScript.
   setTokens(data.access)
+  setLogoutPending(false) // the new cookie replaced the one it was about
   return data
+}
+
+/** The server answered a refresh with an error, as opposed to being unreachable. */
+class RefreshRejectedError extends Error {
+  status: number
+
+  constructor(status: number) {
+    super('Failed to refresh access token')
+    this.name = 'RefreshRejectedError'
+    this.status = status
+  }
 }
 
 export async function refreshAccessToken(): Promise<string | null> {
@@ -115,7 +133,7 @@ export async function refreshAccessToken(): Promise<string | null> {
     })
 
     if (!response.ok) {
-      throw new Error('Failed to refresh access token')
+      throw new RefreshRejectedError(response.status)
     }
 
     const data = await response.json()
@@ -145,6 +163,12 @@ export async function refreshAccessToken(): Promise<string | null> {
  */
 export async function initAuth(): Promise<boolean> {
   if (!authInitialized) {
+    if (isLogoutPending()) {
+      await endServerSession()
+      removeTokens()
+      authInitialized = true
+      return false
+    }
     try {
       await refreshAccessToken()
     } catch {
@@ -155,24 +179,64 @@ export async function initAuth(): Promise<boolean> {
   return authenticated
 }
 
-export async function logout() {
-  // Tell the server to blacklist the refresh token. Clearing local state
-  // alone only forgets it here - the token stays valid until it expires.
+function isLogoutPending(): boolean {
   try {
-    await fetch(`${PFT_BASE_URL}/api/token/logout/`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        ...REFRESH_COOKIE_HEADER,
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-      },
-      body: JSON.stringify({}),
-    })
+    return localStorage.getItem(PENDING_LOGOUT_KEY) === '1'
   } catch {
-    // Signing out locally must succeed even if the server is unreachable.
+    return false
   }
+}
 
+function setLogoutPending(pending: boolean) {
+  try {
+    if (pending) localStorage.setItem(PENDING_LOGOUT_KEY, '1')
+    else localStorage.removeItem(PENDING_LOGOUT_KEY)
+  } catch {
+    // Storage can be blocked or full. Signing in and out must still work.
+  }
+}
+
+function postLogout(): Promise<Response> {
+  return fetch(`${PFT_BASE_URL}/api/token/logout/`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...REFRESH_COOKIE_HEADER,
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+    },
+    body: JSON.stringify({}),
+  })
+}
+
+/** Ask the server to revoke the refresh token. True once none is left to revoke. */
+async function revokeRefreshToken(): Promise<boolean> {
+  try {
+    let response = await postLogout()
+    if (response.status === 401) {
+      // Either no cookie is left, or this is an older server that wants a live
+      // access token to sign out. A refresh tells them apart.
+      try {
+        await refreshAccessToken()
+      } catch (error) {
+        return error instanceof RefreshRejectedError && error.status === 401
+      }
+      response = await postLogout()
+    }
+    // 400 is the server saying there was no refresh token to revoke.
+    return response.ok || response.status === 400
+  } catch {
+    return false // unreachable
+  }
+}
+
+/** Revoke the session, leaving a reminder for the next load if that fails. */
+async function endServerSession() {
+  setLogoutPending(true)
+  if (await revokeRefreshToken()) setLogoutPending(false)
+}
+
+function leaveSession() {
   removeTokens()
   authInitialized = true // definitively known: signed out
 
@@ -182,6 +246,22 @@ export async function logout() {
   if (window.location.pathname !== '/login') {
     window.location.href = '/login'
   }
+}
+
+/**
+ * Sign out because the person asked to.
+ *
+ * Clearing local state alone only forgets the session here - the refresh token
+ * stays valid until it expires - so the server is told to revoke it. Signing
+ * out locally succeeds even when the server cannot be reached.
+ */
+export async function logout() {
+  // A refresh already in flight sets a new cookie when it lands. Let it land
+  // first, or it could arrive after the logout and revive the session.
+  if (isRefreshing) await refreshAccessToken().catch(() => null)
+
+  await endServerSession()
+  leaveSession()
 }
 
 export function isLoggedIn(): boolean {
@@ -196,7 +276,10 @@ export async function getAuthToken(): Promise<string | null> {
   try {
     return await refreshAccessToken()
   } catch {
-    await logout()
+    // Nobody asked to sign out, so leave the server session alone. The refresh
+    // may have failed on a dropped connection, or lost a race with another tab
+    // that now holds the rotated cookie.
+    leaveSession()
     return null
   }
 }
